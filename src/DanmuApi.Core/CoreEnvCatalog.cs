@@ -38,6 +38,8 @@ public static class CoreEnvCatalog
         "min",
         "max",
         "encrypt",
+        "accessor",
+        "sensitive",
     };
     private static readonly string[] StaticArrayNames =
     [
@@ -45,8 +47,12 @@ public static class CoreEnvCatalog
         "ALLOWED_PLATFORMS",
         "VOD_ALLOWED_PLATFORMS",
         "MERGE_ALLOWED_SOURCES",
+        "ASS_FONT_PRESETS",
     ];
-    private static readonly IReadOnlyList<object?> DanAnyFormats =
+
+    // 旧核心（dan-any v2）的导出格式集合；1.22 起核心导入 @dan-uni/dan-any/adapters/catalog，
+    // danAnyFormats 变成 v3 适配器目录的动态子集，见 DanAnyFormatsV3。
+    private static readonly IReadOnlyList<string> DanAnyFormatsV2 =
     [
         "artplayer.json",
         "baha.json",
@@ -56,6 +62,43 @@ public static class CoreEnvCatalog
         "ddplay.json",
         "dplayer.json",
         "vod.json",
+    ];
+
+    // 与核心 utils/dan-any.js 基于 @dan-uni/dan-any@3.4.2 adapters/catalog 计算出的顺序一致。
+    private static readonly IReadOnlyList<string> DanAnyFormatsV3 =
+    [
+        "aiyifan.json",
+        "animeko.json",
+        "artplayer.json",
+        "baha.json",
+        "bili.pb.bstar",
+        "bili.pb",
+        "bili.xml",
+        "danuni.v2.json",
+        "danuni.v2.binpb",
+        "danuni.v3.bundle",
+        "ddplay.json",
+        "dplayer.json",
+        "hanjutv.json",
+        "hongguo.json",
+        "iqiyi.pb",
+        "iqiyi.xml",
+        "leshi.json",
+        "maiduidui.json",
+        "mgtv.json",
+        "migu.json",
+        "renren.json",
+        "sohu.json",
+        "tencent.json",
+        "tencent.pb",
+        "tucao.xml",
+        "vod.json",
+        "xigua.json",
+        "xigua.pb",
+        "youku.json",
+        "generic.delimited",
+        "lanerc.json",
+        "5dm.json",
     ];
 
     /// <summary>匹配 <c>load()</c> 体里的 <c>this.get(</c> 与 <c>this.resolveXxx(</c> 调用。</summary>
@@ -73,7 +116,12 @@ public static class CoreEnvCatalog
         @"static (?<name>resolve[A-Za-z0-9_]*)\(\)\s*\{(?<body>[\s\S]*?)\n  \}",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    public static IReadOnlyList<CoreEnvDefinition> ParseFile(string path)
+    public static IReadOnlyList<CoreEnvDefinition> ParseFile(string path) =>
+        ParseFile(path, null);
+
+    public static IReadOnlyList<CoreEnvDefinition> ParseFile(
+        string path,
+        IReadOnlyDictionary<string, string>? environment)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!File.Exists(path))
@@ -81,10 +129,69 @@ public static class CoreEnvCatalog
             throw new FileNotFoundException($"核心环境变量定义文件不存在：{path}", path);
         }
 
-        return Parse(StrictUtf8.GetString(File.ReadAllBytes(path)));
+        return Parse(StrictUtf8.GetString(File.ReadAllBytes(path)), environment, DetectDanAnyFormats(path));
     }
 
-    public static IReadOnlyList<CoreEnvDefinition> Parse(string source)
+    /// <summary>
+    /// 旧核心（1.21 及以前）导入 @dan-uni/dan-any/core/main/pure；1.22 起新核心改为
+    /// @dan-uni/dan-any/adapters/catalog + @ani-uni/dan-any。格式列表按实际核心代际选择，
+    /// 不把新格式暴露给旧核心，也不漏掉新核心已支持的格式。
+    /// </summary>
+    private static IReadOnlyList<string> DetectDanAnyFormats(string envsPath)
+    {
+        try
+        {
+            var coreDirectory = Directory.GetParent(Path.GetDirectoryName(Path.GetFullPath(envsPath))!)?.FullName;
+            if (coreDirectory is null)
+            {
+                return DanAnyFormatsV2;
+            }
+
+            var converter = Path.Combine(coreDirectory, "utils", "dan-any.js");
+            if (File.Exists(converter))
+            {
+                using var reader = new StreamReader(converter, StrictUtf8, detectEncodingFromByteOrderMarks: true);
+                var buffer = new char[4096];
+                var read = reader.Read(buffer, 0, buffer.Length);
+                var header = new string(buffer, 0, read);
+                if (header.Contains("@dan-uni/dan-any/adapters/catalog", StringComparison.Ordinal) ||
+                    header.Contains("@ani-uni/dan-any", StringComparison.Ordinal))
+                {
+                    return DanAnyFormatsV3;
+                }
+
+                if (header.Contains("@dan-uni/dan-any", StringComparison.Ordinal))
+                {
+                    return DanAnyFormatsV2;
+                }
+            }
+
+            var packagePath = Path.Combine(coreDirectory, "package.json");
+            if (File.Exists(packagePath))
+            {
+                using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(packagePath));
+                if (document.RootElement.TryGetProperty("dependencies", out var dependencies) &&
+                    dependencies.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    dependencies.TryGetProperty("@ani-uni/dan-any", out _))
+                {
+                    return DanAnyFormatsV3;
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            // 读不到伴随文件时退回旧格式集合，由后续解析/校验显式暴露问题；不吞掉 envs.js 本身的错误。
+        }
+
+        return DanAnyFormatsV2;
+    }
+
+    public static IReadOnlyList<CoreEnvDefinition> Parse(string source) => Parse(source, null, null);
+
+    public static IReadOnlyList<CoreEnvDefinition> Parse(
+        string source,
+        IReadOnlyDictionary<string, string>? environment,
+        IReadOnlyList<string>? danAnyFormats = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         var declaration = CatalogDeclaration.Match(source);
@@ -93,7 +200,7 @@ public static class CoreEnvCatalog
             throw Failure(source, "envs.js 缺少 envVarConfig 定义", 0);
         }
 
-        var symbols = ReadStaticSymbols(source);
+        var symbols = ReadStaticSymbols(source, environment, danAnyFormats);
         var parser = new JsValueParser(source, declaration.Index + declaration.Length, symbols);
         var parsed = parser.ParseValue();
         if (parsed is not Dictionary<string, object?> catalog || catalog.Count == 0)
@@ -139,8 +246,15 @@ public static class CoreEnvCatalog
                 throw Failure(source, $"变量 {key} 的 min 大于 max", keyIndex);
             }
 
+            if (metadata.TryGetValue("accessor", out var accessorRaw) &&
+                (accessorRaw is not string accessorText || string.IsNullOrWhiteSpace(accessorText)))
+            {
+                throw Failure(source, $"变量 {key} 的 accessor 必须是非空字符串", keyIndex);
+            }
+
             getMetadata.TryGetValue(key, out var access);
             var encrypted = ReadBoolean(source, metadata, key, "encrypt", keyIndex) == true;
+            var markedSensitive = ReadBoolean(source, metadata, key, "sensitive", keyIndex) == true;
             definitions.Add(new CoreEnvDefinition(
                 key,
                 category,
@@ -151,7 +265,7 @@ public static class CoreEnvCatalog
                 minimum,
                 maximum,
                 access?.DefaultValue,
-                encrypted || access?.Encrypted == true || CoreEnvDefinitionRules.IsSensitiveName(key),
+                markedSensitive || encrypted || access?.Encrypted == true || CoreEnvDefinitionRules.IsSensitiveName(key),
                 key.Equals("ADMIN_TOKEN", StringComparison.Ordinal),
                 CoreEnvApplyMode.HotReload));
         }
@@ -255,11 +369,14 @@ public static class CoreEnvCatalog
         return result;
     }
 
-    private static Dictionary<string, object?> ReadStaticSymbols(string source)
+    private static Dictionary<string, object?> ReadStaticSymbols(
+        string source,
+        IReadOnlyDictionary<string, string>? environment,
+        IReadOnlyList<string>? danAnyFormats)
     {
         var symbols = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            ["danAnyFormats"] = DanAnyFormats,
+            ["danAnyFormats"] = danAnyFormats ?? DanAnyFormatsV2,
         };
 
         foreach (var name in StaticArrayNames)
@@ -284,7 +401,104 @@ public static class CoreEnvCatalog
             symbols[name] = value;
         }
 
+        // 核心 load() 在 envVarConfig 之前用当前配置算出 platformOptions：
+        // 允许的平台 + 已配置的合并平台组。这里按同一规则取值，不猜测缺失的配置。
+        symbols["platformOptions"] = BuildPlatformOptions(symbols, environment);
         return symbols;
+    }
+
+    private static IReadOnlyList<object?> BuildPlatformOptions(
+        IReadOnlyDictionary<string, object?> symbols,
+        IReadOnlyDictionary<string, string>? environment)
+    {
+        var platforms = SymbolStrings(symbols, "this.ALLOWED_PLATFORMS");
+        var mergeSources = SymbolStrings(symbols, "this.MERGE_ALLOWED_SOURCES");
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void Add(string value)
+        {
+            if (value.Length > 0 && seen.Add(value))
+            {
+                result.Add(value);
+            }
+        }
+
+        foreach (var platform in platforms)
+        {
+            Add(platform);
+        }
+
+        void AddGroup(string raw)
+        {
+            var parts = raw.Split(['&', '＆'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Select(part => part.ToLowerInvariant() switch
+                {
+                    "tencent" => "qq",
+                    "iqiyi" => "qiyi",
+                    "bilibili" => "bilibili1",
+                    var other => other,
+                })
+                .ToArray();
+            if (parts.Length == 0 || parts.Any(part => !platforms.Contains(part, StringComparer.Ordinal)))
+            {
+                return;
+            }
+
+            Add(string.Join('&', parts.Distinct(StringComparer.Ordinal)));
+        }
+
+        string ReadEnv(string key)
+        {
+            if (environment is null)
+            {
+                return string.Empty;
+            }
+
+            foreach (var pair in environment)
+            {
+                if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    return pair.Value ?? string.Empty;
+                }
+            }
+
+            return string.Empty;
+        }
+
+        foreach (var group in ReadEnv("MERGE_SOURCE_PAIRS").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var sources = group.Split('&', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            if (sources.Length > 0 && mergeSources.Contains(sources[0], StringComparer.Ordinal))
+            {
+                AddGroup(string.Join('&', sources.Where(source => mergeSources.Contains(source, StringComparer.Ordinal))));
+            }
+        }
+
+        foreach (var group in ReadEnv("PLATFORM_ORDER").Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            AddGroup(group);
+        }
+
+        return result;
+    }
+
+    private static IReadOnlyList<string> SymbolStrings(IReadOnlyDictionary<string, object?> symbols, string name)
+    {
+        if (!symbols.TryGetValue(name, out var raw) || raw is not IEnumerable values || raw is string)
+        {
+            return Array.Empty<string>();
+        }
+
+        var result = new List<string>();
+        foreach (var item in values)
+        {
+            if (item is string text && text.Length > 0)
+            {
+                result.Add(text);
+            }
+        }
+
+        return result;
     }
 
     private static IReadOnlyList<string> InferSources(
@@ -331,6 +545,19 @@ public static class CoreEnvCatalog
             if (call.Arguments.Count < 2)
             {
                 throw Failure(source, "this.get 调用缺少变量名或默认值", index);
+            }
+
+            var keyExpression = call.Arguments[0].Text(source).Trim();
+            if (keyExpression.Length == 0)
+            {
+                throw Failure(source, "this.get 调用缺少变量名", call.Arguments[0].Start);
+            }
+
+            if (keyExpression[0] is not ('\'' or '"' or '`'))
+            {
+                // 例如 1.22 起 resolveTitleMappingTable(key = 'TITLE_MAPPING_TABLE', ...)
+                // 内部的 this.get(key, ...)：键名由调用方参数传入，不是静态变量定义，跳过默认值登记。
+                continue;
             }
 
             var key = EvaluateStringLiteral(source, call.Arguments[0]);
@@ -694,6 +921,7 @@ public static class CoreEnvCatalog
             "select" => CoreEnvType.Select,
             "multi-select" or "multiselect" => CoreEnvType.MultiSelect,
             "map" => CoreEnvType.Map,
+            "combo" => CoreEnvType.Combo,
             _ => throw Failure(source, $"变量 {key} 使用了不支持的类型：{type}", index),
         };
 

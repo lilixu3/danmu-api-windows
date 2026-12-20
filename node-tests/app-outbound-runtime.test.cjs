@@ -202,22 +202,35 @@ test('parent Node hard crash closes stdin and helper exits without a process tre
 // Real OS ACL preflight adds two PowerShell launches/cycle: measured 54s for
 // twenty cycles, versus the former 30s whole-test budget. Product budgets unchanged.
 test('native Windows EXE authenticated offline handshake and twenty lifecycle cycles', { skip: !process.env.DANMU_TEST_OUTBOUND_EXE, timeout: 90000 }, async (t) => {
-  const directory = temporary(), configPath = path.join(directory, 'outbound', 'settings.json'); writeConfig(configPath, enabled()); const pids = [];
+  const directory = temporary(), configPath = path.join(directory, 'outbound', 'settings.json'); writeConfig(configPath, enabled()); const nativeChildren = [];
+  // Historical PIDs can be reused by other tests; keep the actual spawned process objects.
+  const childProcess = require('node:child_process'), originalSpawn = childProcess.spawn;
+  childProcess.spawn = (...args) => { const instance=originalSpawn(...args);nativeChildren.push(instance);return instance; };
   try {
     for (let i = 0; i < 20; i++) {
       // The real trust check includes host module ancestry, not just helper.
       const trustedHost = path.join(directory, 'host'); fs.mkdirSync(trustedHost, {recursive:true});
-      for (const name of ['app-outbound-runtime.js', 'app-outbound-bridge.js', 'app-outbound-errors.js']) fs.copyFileSync(path.join(hostRoot,name),path.join(trustedHost,name));
+      for (const name of ['app-outbound-runtime.js', 'app-outbound-bridge.js', 'app-outbound-errors.js', 'app-proxy-routing.js']) fs.copyFileSync(path.join(hostRoot,name),path.join(trustedHost,name));
       const {createAppOutboundRuntime: createNativeRuntime} = require(path.join(trustedHost,'app-outbound-runtime.js'));
       const runtime = createNativeRuntime({ configPath, helperPath: process.env.DANMU_TEST_OUTBOUND_EXE, log: () => {} });
       try {
         const began = Date.now(); await runtime.start(); const startupMs = Date.now() - began;
         assert.equal(runtime.snapshot().status, 'ready', runtime.snapshot().reason); assert.equal(runtime.snapshot().protocolVersion, 1); assert.equal(runtime.snapshot().helperVersion,'1.0.1+6004732');
-        pids.push(runtime.snapshot().helperPid); const stopping = Date.now(); await runtime.stop(); assert.equal(alive(pids.at(-1)), false);
+        const instance=nativeChildren.at(-1);assert.equal(instance.pid,runtime.snapshot().helperPid);
+        const stopping = Date.now(); await runtime.stop(); assert.ok(instance.exitCode !== null || instance.signalCode !== null);
         t.diagnostic(`native cycle=${i+1} startupWithACL=${startupMs}ms stop=${Date.now()-stopping}ms exited=true`);
       }
       finally { await runtime.stop(); }
     }
-    assert.ok(pids.every(pid => !alive(pid))); assert.equal(fs.existsSync(path.join(path.dirname(configPath), 'session.json')), false);
-  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+    assert.equal(nativeChildren.length,20);assert.ok(nativeChildren.every(instance=>instance.exitCode !== null || instance.signalCode !== null)); assert.equal(fs.existsSync(path.join(path.dirname(configPath), 'session.json')), false);
+  } finally { childProcess.spawn=originalSpawn;fs.rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('schema 2 routing changes publish Worker snapshots without restarting a healthy Go helper', async () => fixture('normal',async({runtime,configPath})=>{
+ const before=runtime.snapshot();
+ const config={...enabled(),schemaVersion:2,proxy:{enabled:true,routeVersion:2,defaultRoute:'inherit',nodes:[],rules:{douban:'enhanced'}}};
+ writeConfig(configPath,config);await waitFor(()=>runtime.snapshot().config.schemaVersion===2);
+ assert.equal(runtime.snapshot().helperPid,before.helperPid);assert.equal(runtime.snapshot().token,before.token);
+ config.proxy.rules.douban='direct';writeConfig(configPath,config);await waitFor(()=>runtime.snapshot().config.proxy.rules.douban==='direct');
+ assert.equal(runtime.snapshot().helperPid,before.helperPid);assert.equal(runtime.snapshot().status,'ready');
+}));

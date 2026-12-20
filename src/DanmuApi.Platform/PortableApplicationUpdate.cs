@@ -6,6 +6,13 @@ using System.Security.Cryptography;
 
 namespace DanmuApi.Platform;
 
+/// <summary>
+/// 便携更新的文件进度。Phase 固定为 comparing、backing-up 或 replacing；
+/// 比对总数包含所有非目录包条目，备份与替换总数仅包含变化文件。
+/// 替换进度在既有事务日志批次提交后报告，不代表新版本已确认启动。
+/// </summary>
+public sealed record PortableUpdateProgress(string Phase, int Completed, int Total);
+
 public static class PortableApplicationUpdate
 {
     /// <summary>解包结果：<paramref name="Changed"/> 需要进入替换事务，<paramref name="Unchanged"/> 已与磁盘一致、不被触碰。</summary>
@@ -19,8 +26,10 @@ public static class PortableApplicationUpdate
     /// 内容已经相同的条目既不写入暂存目录，也不进入替换事务。判定依据是内容摘要，不是时间戳或版本号，
     /// 因此"跳过"只发生在磁盘上的字节确实等于更新包字节的时候——典型升级只有主程序变化，其余七千多个
     /// 文件因此完全不必备份、搬移或记账。
+    /// 进度是同步的 Report 调用；初始、每个文件处理后及验证完成后各报告一次，Report 抛出的异常直接传播。
     /// </summary>
-    public static ExtractResult ExtractChanged(string archivePath, string stagingDirectory, string? targetDirectory)
+    public static ExtractResult ExtractChanged(string archivePath, string stagingDirectory, string? targetDirectory,
+        IProgress<PortableUpdateProgress>? progress = null)
     {
         stagingDirectory = Root(stagingDirectory);
         var installed = targetDirectory is null ? null : Root(targetDirectory);
@@ -35,6 +44,9 @@ public static class PortableApplicationUpdate
         // 比对阶段只读；同一目录前缀只验一次重解析点（写入阶段仍由 Replace 按文件复查）。
         var verifiedStages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var verifiedInstalled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var totalFiles = archive.Entries.Count(entry => !entry.FullName.EndsWith('/') && !entry.FullName.EndsWith('\\'));
+        var completed = 0;
+        progress?.Report(new("comparing", completed, totalFiles));
         long total = 0;
         foreach (var entry in archive.Entries)
         {
@@ -51,17 +63,22 @@ public static class PortableApplicationUpdate
             if (installed is not null && MatchesInstalledFile(installed, relative, entry, verifiedInstalled))
             {
                 unchanged.Add(relative);
+                completed++;
+                progress?.Report(new("comparing", completed, totalFiles));
                 continue;
             }
             var target = Path.Combine(stagingDirectory, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             entry.ExtractToFile(target, overwrite: false);
             changed.Add(relative);
+            completed++;
+            progress?.Report(new("comparing", completed, totalFiles));
         }
         if (!files.Contains("DanmuApi.App.exe") ||
             !files.Contains(Path.Combine("runtime-bundle", "SHA256SUMS.txt")) ||
             !files.Contains(Path.Combine("git", "cmd", "git.exe")))
             throw new IOException("更新包缺少主程序、运行环境清单或随包 Git");
+        progress?.Report(new("comparing", completed, totalFiles));
         return new(changed, unchanged);
     }
 
@@ -102,8 +119,13 @@ public static class PortableApplicationUpdate
     private sealed record Journal(int Version, string Target, string Backup, string State, List<Entry> Files);
     public static string JournalPath(string backupDirectory) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(backupDirectory)) + ".journal.json";
 
-    public static void Replace(string targetDirectory, string stagingDirectory, string backupDirectory, IReadOnlyList<string> files) =>
-        Replace(targetDirectory, stagingDirectory, backupDirectory, files, null);
+    /// <summary>
+    /// 只替换传入的变化文件。备份与替换进度沿既有批次提交边界报告；最终替换进度在文件事务及兼容清单写完后报告。
+    /// Report 抛出的异常同样触发自动恢复并显式报告失败，原始异常保留在 InnerException。
+    /// </summary>
+    public static void Replace(string targetDirectory, string stagingDirectory, string backupDirectory, IReadOnlyList<string> files,
+        IProgress<PortableUpdateProgress>? progress = null) =>
+        Replace(targetDirectory, stagingDirectory, backupDirectory, files, null, JournalBatchSize, progress);
 
     /// <summary>每文件提交一次事务日志时，整份日志（本仓库 7442 条时约 1.6 MB）要重写并落盘一次：
     /// 一次完整替换约 22000 次提交 ≈ 36 GB 写入。按批提交把同一件事压到几十 MB，而崩溃恢复的判据不变
@@ -114,7 +136,8 @@ public static class PortableApplicationUpdate
     internal static void Replace(string targetDirectory, string stagingDirectory, string backupDirectory, IReadOnlyList<string> files, Action<string>? boundary) =>
         Replace(targetDirectory, stagingDirectory, backupDirectory, files, boundary, JournalBatchSize);
 
-    internal static void Replace(string targetDirectory, string stagingDirectory, string backupDirectory, IReadOnlyList<string> files, Action<string>? boundary, int batchSize)
+    internal static void Replace(string targetDirectory, string stagingDirectory, string backupDirectory, IReadOnlyList<string> files, Action<string>? boundary, int batchSize,
+        IProgress<PortableUpdateProgress>? progress = null)
     {
         if (batchSize <= 0) throw new ArgumentOutOfRangeException(nameof(batchSize), "事务日志提交批次必须为正数");
         var target = Root(targetDirectory); var stage = Root(stagingDirectory); var backup = Root(backupDirectory);
@@ -151,6 +174,7 @@ public static class PortableApplicationUpdate
         try
         {
             boundary?.Invoke("journal-created");
+            progress?.Report(new("backing-up", 0, entries.Count));
             for (var i = 0; i < entries.Count; i++)
             {
                 var entry = entries[i];
@@ -162,9 +186,14 @@ public static class PortableApplicationUpdate
                 }
                 entries[i] = entry with { State = "BackedUp" };
                 boundary?.Invoke("backed-up:" + entry.Path);
-                if (IsBatchBoundary(i, entries.Count, batchSize)) Commit();
+                if (IsBatchBoundary(i, entries.Count, batchSize))
+                {
+                    Commit();
+                    progress?.Report(new("backing-up", i + 1, entries.Count));
+                }
             }
             journal = journal with { State = "Replacing" }; Commit();
+            progress?.Report(new("replacing", 0, entries.Count));
             for (var i = 0; i < entries.Count; i++)
             {
                 // 整批先记成 Replacing 再动手：批内任何文件都可能已被替换，恢复必须把它们全部还原。
@@ -183,13 +212,18 @@ public static class PortableApplicationUpdate
                 boundary?.Invoke("file-replaced:" + entry.Path);
                 entries[i] = entry with { State = "Installed" };
                 boundary?.Invoke("installed:" + entry.Path);
-                if (IsBatchBoundary(i, entries.Count, batchSize)) Commit();
+                if (IsBatchBoundary(i, entries.Count, batchSize))
+                {
+                    Commit();
+                    if (i + 1 < entries.Count) progress?.Report(new("replacing", i + 1, entries.Count));
+                }
             }
             journal = journal with { State = "FilesCommitted" }; Commit();
             boundary?.Invoke("files-committed");
             // Retained for callers of the legacy Restore signature; recovery itself only trusts the journal.
             File.WriteAllLines(Path.Combine(backup, "replaced-files.txt"), entries.Select(e => e.Path));
             File.WriteAllLines(Path.Combine(backup, "original-files.txt"), entries.Where(e => e.Original).Select(e => e.Path));
+            progress?.Report(new("replacing", entries.Count, entries.Count));
         }
         catch (Exception original)
         {
@@ -238,6 +272,13 @@ public static class PortableApplicationUpdate
         }
         Save(journal with { State = "Restored" });
         return "原版本已恢复；可重新启动应用，恢复材料已保留";
+    }
+
+    /// <summary>Only a completely restored durable transaction may authorize reopening the original app.</summary>
+    public static bool IsRestored(string targetDirectory, string backupDirectory)
+    {
+        using var transactionLock = Lock(backupDirectory);
+        return Load(targetDirectory, backupDirectory).State == "Restored";
     }
 
     public static void MarkStartupConfirmed(string targetDirectory, string backupDirectory)

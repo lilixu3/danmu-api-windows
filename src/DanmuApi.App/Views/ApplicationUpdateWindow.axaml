@@ -1,0 +1,43 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:DanmuApi.App.ViewModels"
+        x:Class="DanmuApi.App.Views.ApplicationUpdateWindow"
+        x:DataType="vm:ApplicationUpdateWindowViewModel"
+        Title="弹幕API · 软件更新" Width="620" Height="450" MinWidth="520" MinHeight="380"
+        WindowStartupLocation="CenterScreen">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="28" RowSpacing="20">
+    <StackPanel Spacing="8">
+      <TextBlock Text="弹幕API · 软件更新" Classes="overline" />
+      <TextBlock Text="{Binding Title}" FontSize="24" FontWeight="SemiBold" TextWrapping="Wrap" />
+      <TextBlock Text="{Binding Summary}" Classes="body-muted" FontSize="13" TextWrapping="Wrap" />
+    </StackPanel>
+    <ScrollViewer Grid.Row="1">
+      <StackPanel Spacing="18">
+        <Border Classes="dashboard-panel" Padding="16">
+          <StackPanel Spacing="8">
+            <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" FontSize="13" />
+            <TextBlock Text="{Binding TargetDirectory}" Classes="body-muted" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+        <ProgressBar IsVisible="{Binding ShowProgress}" IsIndeterminate="{Binding IsIndeterminate}"
+                     Value="{Binding ProgressPercent}" Minimum="0" Maximum="100" Height="8" />
+        <TextBlock Text="{Binding ElapsedText}" IsVisible="{Binding ShowProgress}" Classes="body-muted" TextWrapping="Wrap" />
+        <TextBlock Text="替换文件期间请保持此窗口打开。服务恢复失败会在应用中单独提示。"
+                   IsVisible="{Binding ShowProgress}" Classes="body-muted" TextWrapping="Wrap" />
+      </StackPanel>
+    </ScrollViewer>
+    <StackPanel Grid.Row="2" Spacing="10">
+      <StackPanel Orientation="Horizontal" Spacing="10">
+        <Button Content="查看日志" Command="{Binding OpenLogsCommand}" Classes="ghost-action" />
+        <Button Content="恢复旧版本文件" Command="{Binding RecoverCommand}" IsVisible="{Binding CanRecover}" Classes="secondary-action" />
+        <Button Content="重新打开安装器" Command="{Binding RunInstallerCommand}" IsVisible="{Binding CanRunInstaller}" Classes="secondary-action" />
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+        <Button Content="{Binding SecondaryText}" Command="{Binding SecondaryCommand}"
+                IsEnabled="{Binding CanSecondary}" Classes="secondary-action" MinWidth="100" />
+        <Button Content="{Binding PrimaryText}" Command="{Binding PrimaryCommand}"
+                IsEnabled="{Binding CanPrimary}" Classes="primary-action" MinWidth="138" IsDefault="True" />
+      </StackPanel>
+    </StackPanel>
+  </Grid>
+</Window>

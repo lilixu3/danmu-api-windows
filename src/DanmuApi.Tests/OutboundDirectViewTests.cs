@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
@@ -62,11 +62,11 @@ public sealed class OutboundDirectViewTests
             Assert.Empty(view.GetVisualDescendants().OfType<ListBox>());
             Assert.DoesNotContain("未知", view.FindControl<TextBlock>("EngineStatus")!.Text!);
             var quickSources = view.FindControl<Grid>("QuickSources")!;
-            Assert.Equal(4, quickSources.GetVisualDescendants().OfType<CheckBox>().Count());
+            Assert.Equal(5, quickSources.GetVisualDescendants().OfType<CheckBox>().Count());
             foreach (var source in quickSources.GetVisualDescendants().OfType<CheckBox>())
             {
                 Assert.True(source.IsEffectivelyVisible);
-                Assert.True(source.IsChecked);
+                Assert.Equal(source.Name != "QuickDouban", source.IsChecked);
                 var origin = source.TranslatePoint(default, window)!.Value;
                 Assert.True(origin.X >= scroller.TranslatePoint(default, window)!.Value.X);
                 Assert.True(origin.X + source.Bounds.Width <= window.Bounds.Width - 14);

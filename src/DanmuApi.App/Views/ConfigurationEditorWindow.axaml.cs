@@ -160,6 +160,7 @@ public static class ConfigEditorMetadataFactory
         CoreEnvType.Select => "单选",
         CoreEnvType.Map => "映射",
         CoreEnvType.MultiSelect => "多选",
+        CoreEnvType.Combo => "可选文本",
         _ => "文本",
     };
 

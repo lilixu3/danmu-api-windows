@@ -1,0 +1,78 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:vm="using:DanmuApi.App.ViewModels" x:Class="DanmuApi.App.Views.NetworkSettingsView" x:DataType="vm:NetworkSettingsViewModel">
+ <UserControl.Styles>
+  <Style Selector="TextBlock.caption"><Setter Property="FontSize" Value="12" /><Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" /><Setter Property="TextWrapping" Value="Wrap" /></Style>
+  <Style Selector="TextBlock.problem, TextBlock.caption.problem"><Setter Property="Foreground" Value="{DynamicResource DangerBrush}" /></Style>
+  <Style Selector="TextBlock.good"><Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" /></Style>
+  <Style Selector="Border.table"><Setter Property="BorderBrush" Value="{DynamicResource HairlineBrush}" /><Setter Property="BorderThickness" Value="1" /><Setter Property="CornerRadius" Value="6" /></Style>
+  <Style Selector="Border.line"><Setter Property="BorderBrush" Value="{DynamicResource HairlineBrush}" /><Setter Property="BorderThickness" Value="0,0,0,1" /><Setter Property="Padding" Value="12,8" /></Style>
+  <Style Selector="TabItem"><Setter Property="FontSize" Value="14" /><Setter Property="Padding" Value="12,8" /></Style>
+ </UserControl.Styles>
+ <StackPanel Spacing="12">
+  <TabControl x:Name="NetworkTabs">
+   <TabItem Header="来源线路">
+    <StackPanel Spacing="12" Margin="0,12,0,0">
+     <TextBlock Text="点击右侧线路进行更改，保存后生效。支持增强直连的来源会显示标记。" Classes="caption" />
+     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8"><TextBox x:Name="SourceSearch" Text="{Binding SearchText}" Watermark="搜索来源名称" /><Button Grid.Column="1" Content="重新读取" Command="{Binding ReloadCommand}" IsEnabled="{Binding CanReload}" Classes="ghost" /></Grid>
+     <Border Classes="table"><StackPanel>
+      <Border Background="{DynamicResource SurfaceMutedBrush}" Padding="12,8"><Grid ColumnDefinitions="*,Auto"><TextBlock Text="来源 / 增强能力" Classes="caption" /><TextBlock Grid.Column="1" Text="线路选择" Classes="caption" /></Grid></Border>
+      <ItemsControl x:Name="SourceList" ItemsSource="{Binding FilteredSources}" IsEnabled="{Binding CanEdit}">
+       <ItemsControl.ItemTemplate><DataTemplate x:DataType="vm:NetworkSourceRow">
+        <Border Classes="line"><Grid ColumnDefinitions="*,220" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="4">
+         <StackPanel Spacing="4" VerticalAlignment="Center">
+          <WrapPanel><TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}" />
+          <Border Margin="6,0,0,0" IsVisible="{Binding SupportsEnhanced}" Background="{DynamicResource SurfaceMutedBrush}" HorizontalAlignment="Left" CornerRadius="3" Padding="5,2"><TextBlock Text="支持增强直连" Foreground="{DynamicResource AccentBrush}" FontSize="11" /></Border></WrapPanel>
+          <TextBlock Text="{Binding State}" Classes="caption" />
+         </StackPanel>
+         <Button Grid.Column="1" Click="EditRoute" Tag="{Binding}" Classes="secondary route-selector" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="34" ToolTip.Tip="{Binding RouteDescription}" AutomationProperties.Name="{Binding Label}">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+           <TextBlock Text="{Binding CurrentRoute}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+           <TextBlock Grid.Column="1" Text="{Binding SelectedRoute.Node.CheckState}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+           <TextBlock Grid.Column="2" Text="⌄" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+          </Grid>
+         </Button>
+         <TextBlock Grid.Row="1" Grid.ColumnSpan="2" IsVisible="{Binding NeedsAttention}" Text="{Binding RouteDescription}" Classes="caption problem" />
+        </Grid></Border>
+       </DataTemplate></ItemsControl.ItemTemplate>
+      </ItemsControl>
+     </StackPanel></Border>
+     <TextBlock IsVisible="{Binding !HasVisibleSources}" Text="没有匹配的来源。" Classes="caption" /><TextBlock Text="{Binding SourceCount}" Classes="caption" /><TextBlock Text="{Binding CatalogMessage}" Classes="caption" Classes.problem="{Binding IsCatalogError}" />
+     <Border Background="{DynamicResource SurfaceMutedBrush}" CornerRadius="4" Padding="10,8"><TextBlock Text="{Binding StatusMessage}" Classes="caption" Classes.problem="{Binding IsStatusError}" /></Border>
+    </StackPanel>
+   </TabItem>
+   <TabItem Header="代理节点">
+    <StackPanel Spacing="12" Margin="0,12,0,0">
+     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+      <StackPanel VerticalAlignment="Center"><TextBlock Text="{Binding NodeCount}" FontWeight="SemiBold" /><TextBlock Text="{Binding CheckSummary}" Classes="caption" /></StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"><Button Content="导入" Click="ImportNodes" IsEnabled="{Binding CanEdit}" Classes="secondary" /><Button Content="添加节点" Click="AddNode" IsEnabled="{Binding CanEdit}" Classes="primary" /></StackPanel>
+     </Grid>
+     <Border IsVisible="{Binding HasNodes}" Background="{DynamicResource SurfaceMutedBrush}" CornerRadius="5" Padding="12"><StackPanel Spacing="8">
+      <TextBlock Text="手动检测代理连通性，显示 HTTPS 完整连接耗时，不是下载速度。服务未运行也可检测。" Classes="caption" /><TextBlock Text="cp.cloudflare.com/generate_204 · 超时 6 秒 · 最多 3 个并行" Classes="caption" />
+      <StackPanel Orientation="Horizontal" Spacing="8"><Button x:Name="CheckAllNodes" Content="测速列表" Command="{Binding CheckAllNodesCommand}" IsEnabled="{Binding CanCheckAll}" Classes="secondary" /><Button x:Name="StopNodeChecks" Content="停止测速" Command="{Binding CancelChecksCommand}" IsVisible="{Binding HasActiveChecks}" Classes="ghost" /></StackPanel>
+     </StackPanel></Border>
+     <TextBox x:Name="NodeSearch" Text="{Binding NodeSearchText}" Watermark="搜索名称或服务器地址" IsVisible="{Binding HasNodes}" />
+     <Border x:Name="EmptyNodes" Classes="table" Padding="24" IsVisible="{Binding ShowEmptyNodes}"><StackPanel Spacing="8"><TextBlock Text="还没有代理节点" FontSize="16" FontWeight="SemiBold" /><TextBlock Text="添加 HTTP、HTTPS 或 SOCKS5 节点，或导入节点链接。添加后可检测连通性，再分配给来源。" Classes="caption" /></StackPanel></Border>
+     <Border Classes="table" IsVisible="{Binding HasNodes}"><StackPanel>
+      <Border Background="{DynamicResource SurfaceMutedBrush}" Padding="12,8"><Grid ColumnDefinitions="*,Auto"><TextBlock Text="节点 / 服务器" Classes="caption" /><TextBlock Grid.Column="1" Text="延迟 / 操作" Classes="caption" /></Grid></Border>
+      <ItemsControl x:Name="NodeList" ItemsSource="{Binding FilteredNodes}" IsEnabled="{Binding CanEdit}">
+       <ItemsControl.ItemTemplate><DataTemplate x:DataType="vm:NetworkNodeRow">
+        <Border Classes="line"><Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="6">
+         <StackPanel Spacing="3"><WrapPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" /><TextBlock Text="{Binding Protocol}" Classes="caption" Margin="6,0,0,0" /></WrapPanel><TextBlock Text="{Binding Endpoint}" Classes="caption" /></StackPanel>
+         <StackPanel Grid.Column="1" Spacing="6" HorizontalAlignment="Right">
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right"><TextBlock Text="{Binding CheckedTime}" Classes="caption" VerticalAlignment="Center" /><TextBlock Text="{Binding CheckState}" ToolTip.Tip="{Binding Detail}" FontWeight="SemiBold" Classes.good="{Binding IsCheckSuccess}" Classes.problem="{Binding IsCheckFailure}" /></StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="5"><Button Content="测速" Click="CheckNode" Tag="{Binding}" IsEnabled="{Binding CanCheck}" Classes="secondary" /><Button Content="编辑" Click="EditNode" Tag="{Binding Node}" Classes="ghost" /><Button Content="删除" Click="DeleteNode" Tag="{Binding Node}" Classes="ghost" /></StackPanel>
+         </StackPanel>
+         <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding Detail}" IsVisible="{Binding IsCheckFailure}" Classes="caption" Classes.problem="{Binding IsCheckFailure}" />
+         <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Text="{Binding SecurityNote}" IsVisible="{Binding HasSecurityWarning}" Classes="caption problem" />
+        </Grid></Border>
+       </DataTemplate></ItemsControl.ItemTemplate>
+      </ItemsControl>
+      <TextBlock Text="没有匹配的节点，请修改搜索条件。" Classes="caption" Margin="12" IsVisible="{Binding !HasFilteredNodes}" />
+     </StackPanel></Border>
+     <TextBlock Text="测速不会修改来源线路。节点未分配时不会被使用；删除后保留原绑定并提示失效，不会自动转为直连。结果仅反映访问检测站当时的情况。" Classes="caption" />
+    </StackPanel>
+   </TabItem>
+  </TabControl>
+  <TextBlock Text="{Binding Message}" Classes.problem="{Binding IsMessageError}" IsVisible="{Binding HasMessage}" TextWrapping="Wrap" FontSize="12" />
+ </StackPanel>
+</UserControl>

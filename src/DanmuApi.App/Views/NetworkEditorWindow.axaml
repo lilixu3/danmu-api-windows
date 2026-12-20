@@ -1,0 +1,47 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:conv="using:Avalonia.Data.Converters" xmlns:vm="using:DanmuApi.App.ViewModels" x:Class="DanmuApi.App.Views.NetworkEditorWindow" x:DataType="vm:NetworkSettingsViewModel"
+        Title="网络连接" Width="560" Height="650" MinWidth="380" MinHeight="420" WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Window.Styles>
+    <Style Selector="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="Padding" Value="4,3" /><Setter Property="Margin" Value="0" /></Style>
+    <Style Selector="TextBlock.caption"><Setter Property="FontSize" Value="12" /><Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" /><Setter Property="TextWrapping" Value="Wrap" /></Style>
+    <Style Selector="TextBlock.label"><Setter Property="FontWeight" Value="SemiBold" /><Setter Property="FontSize" Value="13" /></Style>
+  </Window.Styles>
+  <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="16" Margin="24">
+    <StackPanel Spacing="6"><TextBlock x:Name="EditorTitle" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" /><TextBlock x:Name="EditorSubtitle" Classes="caption" /></StackPanel>
+    <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel IsEnabled="{Binding CanEdit}">
+        <StackPanel x:Name="RouteForm" Spacing="12" IsVisible="False">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8"><TextBlock Text="线路 / 节点延迟" Classes="caption" VerticalAlignment="Center" /><Button Grid.Column="1" Content="测速节点" Command="{Binding CheckAllRouteNodesCommand}" IsEnabled="{Binding CanCheckRouteNodes}" Classes="secondary" /><Button Grid.Column="2" Content="停止" Command="{Binding CancelChecksCommand}" IsVisible="{Binding HasActiveChecks}" Classes="ghost" /></Grid>
+          <ListBox x:Name="RouteChoices" ItemsSource="{Binding EditingSource.Routes}" SelectedItem="{Binding EditingSource.SelectedRoute}" Background="Transparent" BorderThickness="0" AutomationProperties.Name="选择来源线路">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:NetworkRouteOption">
+                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="3" Margin="6,5">
+                  <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                  <StackPanel Grid.Column="1" Grid.RowSpan="2" Orientation="Horizontal" Spacing="8" IsVisible="{Binding Node, Converter={x:Static conv:ObjectConverters.IsNotNull}}">
+                    <TextBlock Text="{Binding Node.CheckState}" Classes="caption" VerticalAlignment="Center" ToolTip.Tip="{Binding Node.Detail}" />
+                    <Button Content="测速" Click="CheckNode" Tag="{Binding Node}" IsEnabled="{Binding Node.CanCheck}" Classes="ghost" />
+                  </StackPanel>
+                  <TextBlock Grid.Row="1" Text="{Binding Description}" Classes="caption" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Description}" />
+                  <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Text="{Binding Node.Detail}" IsVisible="{Binding Node.IsCheckFailure}" Classes="caption" Foreground="{DynamicResource DangerBrush}" />
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <TextBlock Text="{Binding EditingSource.SelectedRoute.Description}" Classes="caption" />
+          <TextBlock Text="选择代理节点可更换出口；增强直连仍使用当前出口。节点在网络设置的「代理节点」中管理。" Classes="caption" />
+        </StackPanel>
+        <StackPanel x:Name="NodeForm" Spacing="14" IsVisible="False">
+          <StackPanel Spacing="6"><TextBlock Text="节点名称" Classes="label" /><TextBox x:Name="NodeNameField" Text="{Binding NodeName}" Watermark="便于识别的名称" AutomationProperties.Name="节点名称" /></StackPanel>
+          <StackPanel Spacing="6"><TextBlock Text="代理协议" Classes="label" /><ComboBox ItemsSource="{Binding NodeTypes}" SelectedItem="{Binding NodeType}" HorizontalAlignment="Stretch" AutomationProperties.Name="代理协议" /></StackPanel>
+          <Grid ColumnDefinitions="*,100" ColumnSpacing="12"><StackPanel Spacing="6"><TextBlock Text="服务器地址" Classes="label" /><TextBox Text="{Binding NodeHost}" Watermark="域名或 IP，不含 http://" AutomationProperties.Name="服务器地址" /></StackPanel><StackPanel Grid.Column="1" Spacing="6"><TextBlock Text="端口" Classes="label" /><TextBox Text="{Binding NodePort}" AutomationProperties.Name="代理端口" /></StackPanel></Grid>
+          <StackPanel Spacing="6"><TextBlock Text="身份认证（可选）" Classes="label" /><TextBox Text="{Binding NodeUsername}" Watermark="用户名" AutomationProperties.Name="代理用户名" /><TextBox x:Name="NodePasswordField" Text="{Binding NodePassword}" PasswordChar="●" Watermark="密码" AutomationProperties.Name="代理密码" /></StackPanel>
+          <CheckBox IsVisible="{Binding IsSocksNode}" Content="SOCKS5 使用 TLS 加密" IsChecked="{Binding NodeTls}" />
+          <StackPanel Spacing="6" IsVisible="{Binding IsTlsNode}"><TextBlock Text="TLS 服务器名（可选）" Classes="label" /><TextBox Text="{Binding NodeTlsServerName}" Watermark="留空使用服务器地址" AutomationProperties.Name="代理TLS服务器名" /><CheckBox Content="跳过代理证书验证（不推荐）" IsChecked="{Binding NodeSkipCertVerify}" /><TextBlock Text="只影响代理 TLS；目标网站的证书始终验证。保存此风险选项时需要再次确认。" Classes="caption" /></StackPanel>
+        </StackPanel>
+        <StackPanel x:Name="ImportForm" Spacing="12" IsVisible="False"><TextBlock Text="每行一个 http://、https:// 或 socks5:// 链接，支持用户名、密码和 #名称。所有链接验证通过后才会一起保存。" Classes="caption" /><TextBox x:Name="ImportLinks" Text="{Binding ImportText}" AcceptsReturn="True" MinHeight="160" MaxHeight="320" PasswordChar="●" AutomationProperties.Name="代理节点导入链接" /><TextBlock Text="链接可能包含凭据，输入内容默认隐藏；导入成功或关闭窗口后清空。" Classes="caption" /></StackPanel>
+      </StackPanel>
+    </ScrollViewer>
+    <TextBlock Grid.Row="2" Text="{Binding EditorMessage}" IsVisible="{Binding HasEditorMessage}" TextWrapping="Wrap" Foreground="{DynamicResource DangerBrush}" FontSize="12" />
+    <Grid Grid.Row="3" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10"><TextBlock Text="正在保存…" IsVisible="{Binding IsBusy}" Classes="caption" VerticalAlignment="Center" /><Button Grid.Column="1" Content="取消" Click="CancelEdit" IsEnabled="{Binding CanEdit}" Classes="secondary" /><Button x:Name="SaveEditor" Grid.Column="2" Content="保存" Click="SaveEdit" IsEnabled="{Binding CanEdit}" Classes="primary" /></Grid>
+  </Grid>
+</Window>

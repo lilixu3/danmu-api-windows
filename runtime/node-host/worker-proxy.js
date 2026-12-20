@@ -1,3 +1,4 @@
+const { bindCoreSourceContext } = require('./app-proxy-routing.js');
 const { parentPort, workerData } = require('worker_threads');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -220,19 +221,22 @@ async function loadWorker() {
   if (!variantDir || !projectDir) {
     throw new Error('worker missing paths');
   }
+  await bindCoreSourceContext(path.join(projectDir, variantDir));
   const workerPath = path.join(projectDir, variantDir, 'worker.js');
   const workerUrl = pathToFileURL(workerPath).href;
   const mod = await import(workerUrl);
-  if (!mod?.handleRequest) {
-    throw new Error('worker.js missing handleRequest export');
+  // 1.22+ exports handleRequestWithTrace (per-request tracing); older cores only have handleRequest.
+  const coreHandler = typeof mod?.handleRequestWithTrace === 'function' ? mod.handleRequestWithTrace : mod?.handleRequest;
+  if (typeof coreHandler !== 'function') {
+    throw new Error('worker.js missing request handler export');
   }
-  handleRequest = mod.handleRequest;
+  handleRequest = coreHandler;
   for (const globalsRel of ['configs/globals.js', 'config/globals.js']) {
     try {
       const globalsUrl = pathToFileURL(path.join(projectDir, variantDir, globalsRel)).href;
       const globalsMod = await import(globalsUrl);
       coreGlobals = globalsMod?.globals || globalsMod?.Globals || null;
-      if (coreGlobals) break;
+      if (coreGlobals) { await bindCoreSourceContext(path.join(projectDir, variantDir), coreGlobals); break; }
     } catch {
       // try next layout
     }

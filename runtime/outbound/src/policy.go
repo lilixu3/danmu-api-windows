@@ -10,6 +10,8 @@ type targetPolicy struct {
 }
 
 var targetPolicies = map[string]targetPolicy{
+	"m.douban.com":             {source: "douban"},
+	"api.douban.com":           {source: "douban"},
 	"api.gamer.com.tw":         {source: "bahamut", requireECH: true, sharedECH: true},
 	"api.tmdb.org":             {source: "tmdb"},
 	"api.themoviedb.org":       {source: "tmdb"},

@@ -28,7 +28,7 @@ public sealed class QuickUpdateDialogTests
         Assert.Equal("下载更新包", dialog.PrimaryText);
 
         app.CanInstall = true;
-        Assert.Equal("更新并重启", dialog.PrimaryText);
+        Assert.Equal("退出并安装", dialog.PrimaryText);
 
         app.IsBusy = true;
         Assert.False(dialog.CanPrimary);

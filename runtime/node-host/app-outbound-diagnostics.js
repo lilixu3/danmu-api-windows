@@ -4,6 +4,7 @@ const { outboundError, describeError } = require('./app-outbound-errors.js');
 const targets = {
   bahamut: ['https://api.gamer.com.tw/mobile_app/anime/v1/search.php?kw=' + encodeURIComponent('葬送的芙莉蓮')],
   tmdb: ['https://api.tmdb.org/3/configuration'],
+  douban: ['https://m.douban.com/', 'https://api.douban.com/'],
   dandan: ['https://api.danmaku.weeblify.app/ddp/v1?path=/v2/search/anime?keyword=' + encodeURIComponent('葬送的芙莉莲')],
   animeko: ['https://api.animeko.org/v2/subjects/400602', 'https://danmaku-global.myani.org/v2/subjects/400602', 'https://danmaku-cn.myani.org/v2/subjects/400602', 'https://s1.animeko.openani.org/v2/subjects/400602', 'https://api.bangumi.vip/v0/episodes?subject_id=400602&limit=1'],
 };

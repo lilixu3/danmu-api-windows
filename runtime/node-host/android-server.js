@@ -1,3 +1,4 @@
+const { bindCoreSourceContext } = require('./app-proxy-routing.js');
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
@@ -587,7 +588,7 @@ async function _tryLoadViaWorker(variantKey, info, forceReload = false) {
   try {
     await _ensureActiveWorkerForVariant(variantKey, info, forceReload);
   } catch (e) {
-    if (_appOutbound?.snapshot().config.enabled || _appOutbound?.snapshot().blockTargets) {
+    if (_appOutbound?.snapshot().config.enabled || _appOutbound?.snapshot().config.proxy?.enabled || _appOutbound?.snapshot().blockTargets) {
       e.code = 'OUTBOUND_WORKER_INIT';
       console.error('[app-outbound] Worker init failed:', e?.message || e);
       throw e;
@@ -619,13 +620,16 @@ async function _loadHandleRequestForVariant(options = {}) {
     const workerLoaded = await _tryLoadViaWorker(variantKey, i, forceReload);
     if (workerLoaded) return workerLoaded;
     // 动态 import worker.js
+    await bindCoreSourceContext(path.join(__dirname, i.dir));
     const workerUrl = pathToFileURL(path.join(__dirname, i.dir, 'worker.js'));
     if (forceReload) {
       workerUrl.searchParams.set('v', String(reloadTag));
     }
     const mod = await import(workerUrl.href);
-    if (!mod?.handleRequest) {
-      throw new Error(`worker.js missing export: handleRequest (variant=${variantKey})`);
+    // 1.22+ exports handleRequestWithTrace (per-request tracing); older cores only have handleRequest.
+    const coreHandler = typeof mod?.handleRequestWithTrace === 'function' ? mod.handleRequestWithTrace : mod?.handleRequest;
+    if (typeof coreHandler !== 'function') {
+      throw new Error(`worker.js missing request handler export (variant=${variantKey})`);
     }
     let coreGlobals = null;
     for (const globalsRel of ['configs/globals.js', 'config/globals.js']) {
@@ -636,13 +640,13 @@ async function _loadHandleRequestForVariant(options = {}) {
         }
         const globalsMod = await import(globalsUrl.href);
         coreGlobals = globalsMod?.globals || globalsMod?.Globals || null;
-        if (coreGlobals) break;
+        if (coreGlobals) { await bindCoreSourceContext(path.join(__dirname, i.dir), coreGlobals); break; }
       } catch {
         // try next layout
       }
     }
     return {
-      handler: _wrapDirectFavoritePersistence(mod.handleRequest),
+      handler: _wrapDirectFavoritePersistence(coreHandler),
       info: i,
       variantKey,
       coreGlobals,

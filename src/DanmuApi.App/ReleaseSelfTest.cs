@@ -57,6 +57,7 @@ internal static class ReleaseSelfTest
                 throw new IOException($"node.exe 实际版本 {nodeVersion} 与运行环境记录 {bundle.NodeVersion} 不一致");
             messages.Add($"运行环境记录 Node {bundle.NodeVersion}/{bundle.Arch}，实际 {nodeVersion}/{machine} 一致");
             VerifyOutboundRuntime(paths, messages);
+            VerifyProxyNodeProbeAsync(paths, messages).GetAwaiter().GetResult();
             var config = Path.Combine(paths.NodeProjectDirectory, "config");
             Directory.CreateDirectory(config);
             File.WriteAllText(Path.Combine(config, ".env"), "USER_SENTINEL=preserve");
@@ -65,6 +66,7 @@ internal static class ReleaseSelfTest
             messages.Add($"重复准备耗时：{preparationWatch.Elapsed.TotalMilliseconds:0.0} ms");
             if (File.ReadAllText(Path.Combine(config, ".env")) != "USER_SENTINEL=preserve") throw new IOException("配置被覆盖");
             messages.Add("空目录准备通过；无核心；重复准备保留用户配置");
+            VerifyPreNetworkUpgrade(paths, messages);
             }
             var iconDirectory = Path.Combine(directory, "通知 图标 & ' assets");
             var iconPath = NativeToastNotificationService.EnsureIcon(iconDirectory);
@@ -249,6 +251,71 @@ internal static class ReleaseSelfTest
         BundledRuntimePreparer.Prepare(Path.Combine(AppContext.BaseDirectory, "runtime-bundle"), paths);
         if (File.ReadAllText(settings.SettingsPath) != before) throw new IOException("重复准备覆盖了增强直连用户配置");
         messages.Add("重复准备保留增强直连配置通过");
+    }
+
+    private static async Task VerifyProxyNodeProbeAsync(AppPaths paths, List<string> messages)
+    {
+        // One loopback proxy which refuses authentication. The fixed public
+        // target appears only in CONNECT text; this fixture never forwards it.
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        var node = new ProxyNode("package-probe", "Isolated loopback check", "http", "127.0.0.1", port, "fixture", "fixture");
+        var service = new ProxyNodeProbeService(paths);
+        var check = service.CheckAsync(node, deadline.Token);
+        using (var client = await listener.AcceptTcpClientAsync(deadline.Token).ConfigureAwait(false))
+        {
+            var stream = client.GetStream(); var buffer = new byte[1]; var headers = new System.Text.StringBuilder();
+            while (!headers.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
+            {
+                if (headers.Length > 4096 || await stream.ReadAsync(buffer, deadline.Token).ConfigureAwait(false) != 1) throw new IOException("Packaged node check handshake missing.");
+                headers.Append((char)buffer[0]);
+            }
+            if (!headers.ToString().StartsWith("CONNECT cp.cloudflare.com:443 HTTP/1.1", StringComparison.Ordinal)
+                || !headers.ToString().Contains("Proxy-Authorization: Basic Zml4dHVyZTpmaXh0dXJl", StringComparison.Ordinal))
+                throw new IOException("Packaged node check did not use the configured proxy/authentication.");
+            await stream.WriteAsync("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"u8.ToArray(), deadline.Token).ConfigureAwait(false);
+        }
+        var result = await check.ConfigureAwait(false);
+        if (result.Succeeded || !result.Diagnostic.Contains("认证失败", StringComparison.Ordinal) || result.Diagnostic.Contains("fixture", StringComparison.Ordinal))
+            throw new IOException("Packaged node check falsely succeeded or exposed credentials.");
+        messages.Add("Manual proxy-node check: packaged Node IPC, loopback CONNECT/authentication, fail-closed sanitized result passed; no public request.");
+    }
+
+    private static void VerifyPreNetworkUpgrade(AppPaths paths, List<string> messages)
+    {
+        // Seed the exact previous ownership shape: outbound is present, proxy routing is not.
+        // This runs only inside the release probe's isolated temporary runtime, never user data.
+        const string added = "nodejs-project/app-proxy-routing.js";
+        var markerPath = Path.Combine(paths.RuntimeDirectory, ".bundled-runtime.json");
+        var state = JsonSerializer.Deserialize<BundledRuntimePreparer.State>(File.ReadAllText(markerPath))!;
+        if (!state.Files.Any(e => e.Path == added)) throw new IOException("Release probe lacks proxy routing payload");
+        var historicalFiles = state.Files.Where(e => e.Path != added).ToList();
+        var version = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            string.Join('\n', historicalFiles.OrderBy(e => e.Path, StringComparer.Ordinal).Select(e => e.Hash + "  " + e.Path)))));
+        File.WriteAllText(markerPath, JsonSerializer.Serialize(state with { Files = historicalFiles, Version = version }));
+        var receiptPath = Path.Combine(paths.RuntimeDirectory, ".bundled-runtime-receipt.json");
+        var receipt = JsonSerializer.Deserialize<BundledRuntimePreparer.StartupReceipt>(File.ReadAllText(receiptPath))!;
+        File.WriteAllText(receiptPath, JsonSerializer.Serialize(receipt with { Version = version, Files = receipt.Files.Where(e => e.Path != added).ToList() }));
+        File.Delete(Path.Combine(paths.NodeProjectDirectory, "app-proxy-routing.js"));
+        var settings = new OutboundSettingsStore(paths);
+        var before = File.ReadAllBytes(settings.SettingsPath);
+        var core = Path.Combine(paths.NodeProjectDirectory, "danmu_api_stable");
+        Directory.CreateDirectory(core);
+        File.WriteAllText(Path.Combine(core, "worker.js"), "release-upgrade-core-sentinel");
+        var bundle = Path.Combine(AppContext.BaseDirectory, "runtime-bundle");
+        var result = BundledRuntimePreparer.PrepareForStartup(bundle, paths);
+        if (!result.Changed || BundledRuntimePreparer.CheckReadiness(bundle, paths).Status != BundledRuntimeReadinessStatus.Ready)
+            throw new IOException("Previous outbound runtime did not upgrade to ready");
+        if (!File.ReadAllBytes(Path.Combine(bundle, added)).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(paths.NodeProjectDirectory, "app-proxy-routing.js"))))
+            throw new IOException("Upgrade did not deploy exact proxy routing payload");
+        if (!before.AsSpan().SequenceEqual(File.ReadAllBytes(settings.SettingsPath)) ||
+            File.ReadAllText(Path.Combine(paths.NodeProjectDirectory, "config", ".env")) != "USER_SENTINEL=preserve" ||
+            File.ReadAllText(Path.Combine(core, "worker.js")) != "release-upgrade-core-sentinel")
+            throw new IOException("Historical runtime upgrade changed user data");
+        if (BundledRuntimePreparer.PrepareForStartup(bundle, paths).Changed) throw new IOException("Historical upgrade did not stabilize");
+        messages.Add("Previous outbound marker/receipt upgrade, exact proxy payload, settings/core retention and repeat readiness passed");
     }
 
     private sealed record RuntimeBuildIdentity(string Version, string NodeVersion, string Arch);

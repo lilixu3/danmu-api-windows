@@ -1,4 +1,4 @@
-using DanmuApi.App.Services;
+﻿using DanmuApi.App.Services;
 using DanmuApi.App.ViewModels;
 using DanmuApi.Platform;
 using Xunit.Abstractions;
@@ -134,7 +134,7 @@ public sealed class OutboundDirectViewModelTests(ITestOutputHelper output)
         };
         using var model = new OutboundDirectViewModel(service, new OutboundUiTestDiagnostics());
         AssertSavedSources(model, saved);
-        Assert.Equal($"已选 {saved.Sources.Count} / 4", model.SourceSelectionText);
+        Assert.Equal($"已选 {saved.Sources.Count} / 5", model.SourceSelectionText);
         Assert.True(model.CanToggleSource);
         model.Enabled = !enabled;
         await model.ToggleSourceCommand.ExecuteAsync(source);
@@ -142,7 +142,7 @@ public sealed class OutboundDirectViewModelTests(ITestOutputHelper output)
         var expectedSources = selected ? saved.Sources.Where(value => value != source).ToArray() : saved.Sources.Append(source).ToArray();
         Assert.True(OutboundSettings.Equivalent(saved with { Sources = expectedSources }, candidate));
         AssertSavedSources(model, candidate);
-        Assert.Equal($"已选 {candidate.Sources.Count} / 4", model.SourceSelectionText);
+        Assert.Equal($"已选 {candidate.Sources.Count} / 5", model.SourceSelectionText);
         Assert.Equal(enabled, model.Enabled);
         Assert.Equal(candidate.Sources.Contains("bahamut"), model.Bahamut);
         Assert.Equal(candidate.Sources.Contains("tmdb"), model.Tmdb);
@@ -293,7 +293,7 @@ public sealed class OutboundDirectViewModelTests(ITestOutputHelper output)
         await model.ToggleSourceCommand.ExecuteAsync(source);
         Assert.Empty(service.Saves);
         AssertSavedSources(model, service.Settings);
-        Assert.Equal("已选 4 / 4", model.SourceSelectionText);
+        Assert.Equal("已选 4 / 5", model.SourceSelectionText);
         AssertAllSavedSourcesNotified(notifications);
         Assert.False(model.LastSaveSucceeded);
         Assert.True(model.HasDiagnostic);
@@ -320,7 +320,7 @@ public sealed class OutboundDirectViewModelTests(ITestOutputHelper output)
         Assert.Empty(service.Saves);
         AssertSavedSources(model, service.Settings);
         AssertAllSavedSourcesNotified(notifications);
-        Assert.Equal("已选 1 / 4", model.SourceSelectionText);
+        Assert.Equal("已选 1 / 5", model.SourceSelectionText);
         Assert.Contains("至少", model.Diagnostic);
         Assert.Contains("至少", model.ConfigurationMessage);
         Assert.False(model.LastSaveSucceeded);
@@ -342,7 +342,7 @@ public sealed class OutboundDirectViewModelTests(ITestOutputHelper output)
         Assert.False(cleared.Enabled);
         Assert.Empty(cleared.Sources);
         AssertSavedSources(model, cleared);
-        Assert.Equal("已选 0 / 4", model.SourceSelectionText);
+        Assert.Equal("已选 0 / 5", model.SourceSelectionText);
         Assert.False(model.HasUnsavedChanges);
         Assert.True(model.LastSaveSucceeded);
         await model.ToggleEnabledCommand.ExecuteAsync(null);
@@ -447,7 +447,7 @@ public sealed class OutboundDirectViewModelTests(ITestOutputHelper output)
         Assert.False(model.ToggleSourceCommand.CanExecute("animeko"));
         Assert.False(model.LastSaveSucceeded);
         Assert.Contains("回读权限失败", model.Diagnostic);
-        Assert.Equal("已选 — / 4", model.SourceSelectionText);
+        Assert.Equal("已选 — / 5", model.SourceSelectionText);
         Assert.Equal("配置读取失败", model.SourceSummary);
         Assert.Equal("配置读取失败", model.ConnectionSummary);
         Assert.Equal("h2", model.SelectedHttpOption!.Value);

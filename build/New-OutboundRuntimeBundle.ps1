@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$hostFiles=@('main.js','android-server.js','favorite-scheduler-host.js','runtime-polyfills.js','startup-failure.js','worker-proxy.js','package.json','package-lock.json','runtime_asset_layout.txt','app-outbound-bridge.js','app-outbound-runtime.js','app-outbound-diagnostics.js','app-outbound-errors.js')
+$hostFiles=@('main.js','android-server.js','favorite-scheduler-host.js','runtime-polyfills.js','startup-failure.js','worker-proxy.js','package.json','package-lock.json','runtime_asset_layout.txt','app-outbound-bridge.js','app-outbound-runtime.js','app-outbound-diagnostics.js','app-outbound-errors.js','app-proxy-routing.js')
 $helperFiles=@('danmu-outbound.exe','outbound-build.json','OUTBOUND-LICENSE.txt','OUTBOUND-UPSTREAM.txt','outbound-source.zip','OUTBOUND-NOTICES.txt','OUTBOUND-SHA256SUMS.txt')
 $owned=@('node.exe','NODE-LICENSE.txt')+@($hostFiles | ForEach-Object {'nodejs-project/'+$_})+@($helperFiles | ForEach-Object {'nodejs-project/outbound/'+$_})
 $overlaid=@($hostFiles | Where-Object {$_ -notin 'package.json','package-lock.json'} | ForEach-Object {'nodejs-project/'+$_})+@($helperFiles | ForEach-Object {'nodejs-project/outbound/'+$_})
@@ -123,7 +123,7 @@ function Assert-Identity([string]$directory,$map,[switch]$Complete){
     if($entry.Mode -notin 'hash','metadata'){throw 'Invalid startup hash mode'}
     $seen[$entry.Path]=$true
   }
-  if($identity.Files.Count -gt 56){throw 'Critical runtime count exceeds 56'}
+  if($identity.Files.Count -gt 64){throw 'Critical runtime count exceeds 64'}
   if($Complete){foreach($name in $owned){if(-not $seen.ContainsKey($name)){throw "Startup identity omits owned payload: $name"}}
     foreach($entry in $identity.Files){if(($entry.Path -like 'nodejs-project/app-outbound-*.js' -or $entry.Path -in 'nodejs-project/outbound/danmu-outbound.exe','nodejs-project/outbound/outbound-build.json','nodejs-project/outbound/OUTBOUND-SHA256SUMS.txt') -and $entry.Mode -cne 'hash'){throw "Outbound critical payload is not hash checked: $($entry.Path)"}}
   }

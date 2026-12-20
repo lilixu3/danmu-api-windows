@@ -25,9 +25,20 @@ try {
     }
   } finally {$jar.Dispose();$stream.Dispose()}
 } finally {$outer.Dispose()}
+# runtime/node-host 是运行时依赖清单与锁文件的正本；旧版 JAR 里的清单/锁可能过期。
+$hostSource=Join-Path (Split-Path $PSScriptRoot -Parent) 'runtime\node-host'
+foreach($manifestName in @('package.json','package-lock.json')){
+  $sourceManifest=Join-Path $hostSource $manifestName
+  if(-not(Test-Path -LiteralPath $sourceManifest -PathType Leaf)){throw ('Missing runtime manifest: '+$sourceManifest)}
+  Copy-Item -LiteralPath $sourceManifest -Destination (Join-Path $Destination ('nodejs-project\'+$manifestName)) -Force
+}
 $node=Join-Path $Destination 'node.exe'
 & $node $NpmCli ci --omit=dev --ignore-scripts --prefix (Join-Path $Destination 'nodejs-project')
 if($LASTEXITCODE -ne 0){throw 'Locked production dependency installation failed'}
+
+# @dan-uni/dan-any 3.4.x 的 npm 包缺少 package.json exports 指向的 compat/*.mjs 转发入口，
+# 旧核心（声明 ^2.3.9）依赖它们复用 ASS 扩展目录下的 2.3.9。必须在生成清单前补齐。
+& (Join-Path $PSScriptRoot 'Add-DanAnyCompatBridge.ps1') -NodeModulesDirectory (Join-Path $Destination 'nodejs-project\node_modules')
 
 # 可选 Redis 载荷：核心只在配置 LOCAL_REDIS_URL 时才 import 它，因此不进主受管清单，
 # 而是单独写 redis-payload.SHA256SUMS.txt，由 OptionalRedisStager 在启动时按配置铺开。

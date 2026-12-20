@@ -32,14 +32,13 @@ public sealed class CoreEnvRepository
         }
 
         var catalogPath = Path.Combine(coreDirectory, "configs", "envs.js");
-        var definitions = CoreEnvCatalog.ParseFile(catalogPath);
+        var envPath = Path.Combine(_scriptDirectory, "config", ".env");
+        var envValues = DotEnvFile.ReadValuesStrict(envPath);
+        var definitions = CoreEnvCatalog.ParseFile(catalogPath, envValues);
         if (definitions.Count == 0)
         {
             throw new FormatException($"当前核心没有可编辑的环境变量定义：{catalogPath}");
         }
-
-        var envPath = Path.Combine(_scriptDirectory, "config", ".env");
-        var envValues = DotEnvFile.ReadValuesStrict(envPath);
         var values = new Dictionary<string, CoreEnvValueState>(StringComparer.Ordinal);
         foreach (var definition in definitions)
         {
@@ -164,6 +163,7 @@ public sealed class CoreEnvRepository
                 break;
             case CoreEnvType.Text:
             case CoreEnvType.Map:
+            case CoreEnvType.Combo:
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(definition.Type), definition.Type, "未知核心环境变量类型");

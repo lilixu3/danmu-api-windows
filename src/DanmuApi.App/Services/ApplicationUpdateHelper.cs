@@ -9,7 +9,7 @@ namespace DanmuApi.App.Services;
 
 internal sealed record ApplicationUpdateJob(int ParentPid, long ParentStartTicks, string TargetDirectory, string AssetName, string Kind, string ExpectedVersion, bool ResumeService = false);
 
-internal static class ApplicationUpdateHelper
+internal static partial class ApplicationUpdateHelper
 {
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int MessageBox(IntPtr owner, string text, string title, uint type);
@@ -39,7 +39,7 @@ internal static class ApplicationUpdateHelper
             !Guid.TryParseExact(Path.GetFileName(full), "N", out _)) throw new IOException("应用更新任务路径无效");
         EnsurePlainPath(full);
         if (!Directory.Exists(full)) throw new IOException("更新任务目录不存在");
-        foreach (var name in new[] { "job.json", "update-manifest.json", "update-manifest.json.sig", "startup.ok", "startup.ok.tmp", "helper.ready", "cancel", "result.txt", "error.txt", "cleanup-warning.txt" })
+        foreach (var name in new[] { "job.json", "update-manifest.json", "update-manifest.json.sig", "startup.ok", "startup.ok.tmp", "helper.ready", "cancel", "result.txt", "error.txt", "cleanup-warning.txt", "installer.ready", "installer.status", "reopen-error.txt", "installer-retry-error.txt" })
             EnsurePlainPath(Path.Combine(full, name));
         var jobFile = new FileInfo(Path.Combine(full, "job.json"));
         if (jobFile.Exists && jobFile.Length > 64 * 1024) throw new IOException("更新任务大小超出上限");
@@ -295,7 +295,7 @@ internal static class ApplicationUpdateHelper
         return (codes, limited);
     }
 
-    private static string SafeFailure(Exception error) => System.Text.RegularExpressions.Regex.Replace(
+    internal static string SafeFailure(Exception error) => System.Text.RegularExpressions.Regex.Replace(
         error.Message, @"(?i)((?:[A-Z0-9_]*(?:TOKEN|COOKIE|API_KEY|PASSWORD|SECRET)[A-Z0-9_]*)\s*[:=]\s*)([^\r\n;]+)", "$1[REDACTED]");
 
     private static void RecordCleanupWarning(string directory, Exception error)

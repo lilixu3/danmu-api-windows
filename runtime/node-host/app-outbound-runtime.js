@@ -2,10 +2,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, createHash } = require('node:crypto');
 const { installBridge } = require('./app-outbound-bridge.js');
 const { redact, outboundError, describeError } = require('./app-outbound-errors.js');
-const SOURCES = ['bahamut', 'tmdb', 'dandan', 'animeko'];
+const { validateProxyConfig } = require('./app-proxy-routing.js');
+const SOURCES = ['bahamut', 'tmdb', 'dandan', 'animeko', 'douban'];
 const CONFIG_KEYS = ['schemaVersion', 'enabled', 'sources', 'httpVersion', 'dohUrl', 'connectTimeoutMs'];
 const MAX_DOCUMENT_BYTES = 1_048_576;
 const MAX_JSON_DEPTH = 16;
@@ -90,13 +91,15 @@ function readSettingsDocument(file) {
   } finally { fs.closeSync(descriptor); }
 }
 function defaultConfig() {
-  return { schemaVersion: 1, enabled: false, sources: [...SOURCES], httpVersion: 'auto', dohUrl: '', connectTimeoutMs: 3000 };
+  return { schemaVersion: 1, enabled: false, sources: SOURCES.filter(source => source !== 'douban'), httpVersion: 'auto', dohUrl: '', connectTimeoutMs: 3000 };
 }
 function validateConfig(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('settings must be an object');
   for (const key of CONFIG_KEYS) if (!Object.hasOwn(input, key)) throw new Error(`settings missing ${key}`);
-  if (Object.keys(input).some(key => !CONFIG_KEYS.includes(key))) throw new Error('settings contains unknown fields');
-  if (input.schemaVersion !== 1) throw new Error('settings schemaVersion must be 1');
+  const keys = input.schemaVersion === 2 ? [...CONFIG_KEYS, 'proxy'] : CONFIG_KEYS;
+  if (input.schemaVersion === 2) validateProxyConfig(input.proxy);
+  if (Object.keys(input).some(key => !keys.includes(key))) throw new Error('settings contains unknown fields');
+  if (![1,2].includes(input.schemaVersion)) throw new Error('settings schemaVersion must be 1');
   if (typeof input.enabled !== 'boolean') throw new Error('settings enabled must be boolean');
   if (!Array.isArray(input.sources) || input.sources.some(source => typeof source !== 'string' || !SOURCES.includes(source)) || new Set(input.sources).size !== input.sources.length) throw new Error('settings sources must contain unique supported sources');
   if (input.enabled && input.sources.length === 0) throw new Error('settings enabled requires at least one source');
@@ -111,7 +114,7 @@ function validateConfig(input) {
     try { url = new URL(input.dohUrl); } catch { throw new Error('DoH must be a valid absolute HTTPS URL'); }
     if (!/^https:\/\//i.test(input.dohUrl) || url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.hash || /^https:\/\/[^/?#]*@/i.test(input.dohUrl)) throw new Error('DoH must be HTTPS without credentials or fragments');
   }
-  return Object.fromEntries(CONFIG_KEYS.map(key => [key, key === 'sources' ? [...input.sources] : input[key]]));
+  return Object.fromEntries(keys.map(key => [key, key === 'sources' ? [...input.sources] : key === 'proxy' ? structuredClone(input.proxy) : input[key]]));
 }
 function atomicJson(file, output, mode) {
   const pending = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.pending`;
@@ -186,8 +189,12 @@ function createAppOutboundRuntime({
   let queued = Promise.resolve(), fingerprint = null, configStamp = null;
   const bridge = installBridge();
   function snapshot() { return structuredClone(state); }
-  function safeSnapshot() { return { status: state.status, reason: state.reason, config: structuredClone(state.config), helperPid: state.helperPid, helperVersion: state.helperVersion, protocolVersion: state.protocolVersion }; }
+  function safeSnapshot() { return { status: state.status, reason: state.reason, config: { enabled: state.config.enabled, sources: [...state.config.sources], httpVersion: state.config.httpVersion, connectTimeoutMs: state.config.connectTimeoutMs }, helperPid: state.helperPid, helperVersion: state.helperVersion, protocolVersion: state.protocolVersion }; }
   function publicStatus() {
+    if (state.config.schemaVersion === 2) {
+      const { proxy, ...transport } = state.config;
+      return { schemaVersion: 2, status: state.status, reason: state.reason, nodePid: process.pid, helperPid: state.helperPid, runtimeIdentity, heartbeatUnixMs: Date.now(), config: {...transport, schemaVersion:1}, configHash: state.configHash || '' };
+    }
     return { schemaVersion: 1, status: state.status, reason: state.reason, nodePid: process.pid, helperPid: state.helperPid, runtimeIdentity, heartbeatUnixMs: Date.now(), config: state.config };
   }
   function removeSession() { try { fs.unlinkSync(sessionPath); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
@@ -305,7 +312,7 @@ function createAppOutboundRuntime({
       const document = readSettingsDocument(configPath);
       if (document === null) return { config: defaultConfig(), stamp: 'absent', key: 'absent' };
       const { text, stat } = document;
-      return { config: validateConfig(parseSettingsJson(text)), stamp: `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`, key: text };
+      return { config: validateConfig(parseSettingsJson(text)), stamp: `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`, key: text, hash: createHash('sha256').update(text).digest('hex') };
     } catch (error) {
       throw outboundError(error, 'config', 'OUTBOUND_CONFIG_INVALID');
     }
@@ -313,7 +320,7 @@ function createAppOutboundRuntime({
   async function apply(force = false) {
     if (stopped) return;
     let loaded;
-    try { loaded = readConfig(); }
+    try { loaded = readConfig(); if (loaded.config.schemaVersion === 2) secureSessionDirectory(helperPath, path.dirname(configPath), 'prepare', testOnly); }
     catch (error) {
       // Keep the last-good config for diagnostics only. An unreadable/invalid
       // selection cannot authorize any supported source to use the native route.
@@ -324,11 +331,15 @@ function createAppOutboundRuntime({
     }
     if (!force && loaded.key === fingerprint && loaded.stamp === configStamp) return;
     const changed = JSON.stringify(loaded.config) !== JSON.stringify(state.config);
-    if (!force && !changed && state.status !== 'failed') { fingerprint = loaded.key; configStamp = loaded.stamp; return; }
+    if (!force && !changed && state.status !== 'failed') { fingerprint = loaded.key; configStamp = loaded.stamp; if (state.configHash !== loaded.hash && loaded.config.schemaVersion === 2) publish({configHash:loaded.hash}); return; }
     fingerprint = loaded.key; configStamp = loaded.stamp;
+    const enhancedKey = config => JSON.stringify([config.enabled, config.httpVersion, config.dohUrl, config.connectTimeoutMs]);
+    if (!force && state.status !== 'failed' && enhancedKey(loaded.config) === enhancedKey(state.config)) {
+      publish({config:loaded.config,configHash:loaded.hash || '',selectionInvalid:false}); return;
+    }
     try {
       // Invalidate the session before disposing the previous authenticated transport.
-      publish({ config: loaded.config, status: loaded.config.enabled ? 'starting' : 'off', reason: '', endpoint: '', token: '', blockTargets: false, selectionInvalid: false });
+      publish({ configHash: loaded.hash || '', config: loaded.config, status: loaded.config.enabled ? 'starting' : 'off', reason: '', endpoint: '', token: '', blockTargets: false, selectionInvalid: false });
       await stopChild();
       publish({ helperPid: null });
       if (loaded.config.enabled) await startChild();

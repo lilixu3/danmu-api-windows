@@ -195,7 +195,7 @@ public sealed partial class QuickUpdateDialogViewModel : ObservableObject, IDisp
             return;
         }
 
-        PrimaryText = app.CanInstall ? "更新并重启" : "下载更新包";
+        PrimaryText = app.CanInstall ? "退出并安装" : "下载更新包";
         CanPrimary = !app.IsBusy;
         IsBusy = app.IsBusy;
         ProgressPercent = app.ProgressPercent;

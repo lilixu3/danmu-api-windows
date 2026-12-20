@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const { once } = require('node:events');
@@ -14,6 +15,8 @@ const config = { schemaVersion:1, enabled:true, sources:['bahamut','tmdb'],httpV
 async function fixture(fn, { fetchImpl, requestImpl } = {}) {
   const seen=[],received=[];
   const server = http.createServer((req,res)=>{
+    // Each fixture owns a new helper session; avoid pooled sockets to a retired fixture.
+    res.setHeader('Connection','close');
     received.push({headers:req.headers,url:req.url});
     const body=[];
     req.on('data',chunk=>body.push(chunk));
@@ -151,6 +154,38 @@ test('target, proxy and explicit transport eligibility',()=>{
   assert.throws(()=>validateConfig({enabled:true,httpVersion:'h1'}));
   assert.throws(()=>validateConfig({dohUrl:'http://resolver.invalid'}));
 });
+test('core pinned undici dispatcher pairs with its own fetch and keeps enhanced direct working',async()=>{
+  const modules = process.env.DANMU_TEST_NODE_MODULES || path.resolve(__dirname,'../artifacts/bundled-runtime-node22.23.2-x64/nodejs-project/node_modules');
+  const undiciPath = path.join(modules,'undici','index.js');
+  if (!fs.existsSync(undiciPath)) {
+    throw new Error('bundled undici is required for core dispatcher bridge tests: ' + undiciPath);
+  }
+  const undici = await import(pathToFileURL(undiciPath));
+  const { bindCoreSourceContext } = require('../runtime/node-host/app-proxy-routing.js');
+  const agent = new undici.Agent();
+  // bind a probe core path under the runtime project so fromCore('undici') resolves the shared node_modules.
+  await bindCoreSourceContext(path.join(path.dirname(modules), 'danmu_api_probe'));
+  try {
+    await fixture(async({seen,endpoint})=>{
+      const response = await fetch(endpoint+'/ordinary',{method:'POST',body:'pinned-direct',dispatcher:agent});
+      assert.equal(response.status,200);
+      const direct = await response.json();
+      assert.equal(direct.body,'pinned-direct');
+      assert.equal(seen.filter(item=>item.target).length,0);
+
+      const enhanced = await fetch('https://api.gamer.com.tw/dispatcher-enhanced',{method:'POST',body:'one-business-body',dispatcher:agent});
+      assert.equal((await enhanced.json()).body,'one-business-body');
+      const routed = seen.filter(item=>item.target);
+      assert.equal(routed.length,1);
+      assert.equal(routed[0].target,'https://api.gamer.com.tw/dispatcher-enhanced');
+      assert.equal(routed[0].body,'one-business-body');
+    });
+  } finally {
+    agent.destroy();
+    await bindCoreSourceContext(null);
+  }
+});
+
 test('custom HTTPS Agents retain connection failures without contacting the helper',async()=>fixture(async({seen})=>{
   let calls=0;
   const rejectConnection=(_options,callback)=>{calls++;callback(new Error('custom TLS agent enforced'));};
@@ -248,7 +283,7 @@ test('component failure never falls back to ordinary target fetch',async()=>fixt
   await assert.rejects(fetch('https://api.gamer.com.tw/echo'),/component failed/);
 }));
 test('bundled node-fetch POST, gzip, repeated cookies and helper errors',async()=>fixture(async()=>{
-  const {default:nodeFetch}=await import(pathToFileURL(path.resolve(__dirname,'../artifacts/bundled-runtime-node22.23.2-x64/nodejs-project/node_modules/node-fetch/src/index.js')));
+  const {default:nodeFetch}=await import(pathToFileURL(path.resolve(process.env.DANMU_TEST_NODE_MODULES || path.resolve(__dirname,'../artifacts/bundled-runtime-node22.23.2-x64/nodejs-project/node_modules'),'node-fetch/src/index.js')));
   const response=await nodeFetch('https://api.gamer.com.tw/gzip',{method:'POST',body:'node-fetch-body'});
   assert.equal(response.headers.raw()['set-cookie'].length,2);
   assert.equal((await response.json()).body,'node-fetch-body');
@@ -338,7 +373,7 @@ test('redirect to ordinary local address strips credentials without leaking help
   assert.equal(seen.length,2);assert.equal(seen[1].target,undefined);assert.equal(seen[1].headers.authorization,undefined);assert.equal(seen[1].headers.cookie,undefined);assert.equal(seen[1].headers['x-danmu-outbound-token'],undefined);
 }));
 test('node-fetch redirects through patched https request strip cross-origin sensitive headers',async()=>fixture(async({seen})=>{
-  const {default:nodeFetch}=await import(pathToFileURL(path.resolve(__dirname,'../artifacts/bundled-runtime-node22.23.2-x64/nodejs-project/node_modules/node-fetch/src/index.js')));
+  const {default:nodeFetch}=await import(pathToFileURL(path.resolve(process.env.DANMU_TEST_NODE_MODULES || path.resolve(__dirname,'../artifacts/bundled-runtime-node22.23.2-x64/nodejs-project/node_modules'),'node-fetch/src/index.js')));
   const response=await nodeFetch('https://api.gamer.com.tw/redirect',{headers:{Authorization:'secret',Cookie:'cookie-secret'}});await response.text();
   assert.equal(seen.length,2);assert.equal(seen[1].headers.authorization,undefined);assert.equal(seen[1].headers.cookie,undefined);
 }));

@@ -22,7 +22,7 @@
         </Expander>
         <WrapPanel>
           <Button Content="下载更新" Command="{Binding DownloadUpdateCommand}" Classes="primary-action" IsEnabled="{Binding !IsBusy}" Margin="0,0,10,8" />
-          <Button Content="更新并重启" Command="{Binding InstallUpdateCommand}" Classes="primary-action" IsVisible="{Binding CanInstall}" IsEnabled="{Binding !IsBusy}" Margin="0,0,10,8" />
+          <Button Content="退出并安装" Command="{Binding InstallUpdateCommand}" Classes="primary-action" IsVisible="{Binding CanInstall}" IsEnabled="{Binding !IsBusy}" Margin="0,0,10,8" />
           <Button Content="跳过此版本" Command="{Binding SkipVersionCommand}" Classes="ghost-action" IsEnabled="{Binding !IsBusy}" Margin="0,0,10,8" />
         </WrapPanel>
       </StackPanel>

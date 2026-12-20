@@ -15,6 +15,7 @@ AppId={{D6F1E4DB-9C73-4DE2-B985-9DAF96B8E9B4}
 AppName=弹幕API
 AppVersion={#AppVersion}
 AppPublisher=Danmu API
+VersionInfoDescription=DanmuApi.Setup.InteractiveUpdate.1
 DefaultDirName={autopf}\DanmuApi
 DefaultGroupName=弹幕API
 DisableProgramGroupPage=yes
@@ -102,6 +103,8 @@ var
   ManualExitDirectory, ManualExitLog: String;
   ManualExitStarted, ManualExitPrepared, ManualExitReleased: Boolean;
   ManualExitCancelExpected: Boolean;
+  InteractiveUpdateMode: Boolean;
+  InteractiveUpdateDirectory, InteractiveUpdateStatusPath, InteractiveUpdateStatus: String;
 
 function CreateFile(Name: String; Access, Share, Security, Creation, Flags, Template: LongWord): LongWord;
   external 'CreateFileW@kernel32.dll stdcall';
@@ -114,6 +117,8 @@ function CloseHandle(Handle: LongWord): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 function NativeGetLastError(): LongWord;
   external 'GetLastError@kernel32.dll stdcall';
+function GetInteractiveFileAttributes(Name: String): LongWord;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
 function ReadManualFile(Handle: LongWord; Buffer: AnsiString; Count: LongWord;
   var BytesRead: LongWord; Overlapped: LongWord): Boolean;
   external 'ReadFile@kernel32.dll stdcall';
@@ -149,17 +154,283 @@ begin
   end;
 end;
 
-function InitializeSetup(): Boolean;
+{ InteractiveUpdate.1 is selected by the helper only after package trust/hash checks.
+  Old UPDATEPARENT/UPDATEREADY invocations retain their complete external handshake. }
+function InteractiveUpdateFailure(Phase, Reason: String): String;
+begin
+  Log('ERROR: installer-interactive-update phase=' + Phase + ' reason=' + Reason);
+  Result := '可见更新准备或安装失败，已停止安装。请查看安装日志：' + ExpandConstant('{log}');
+end;
+
+function HasSetupParameter(Name: String): Boolean;
 var
-  Version, Name: String;
+  I: Integer;
+  Argument, Prefix: String;
 begin
   Result := False;
+  Prefix := '/' + Uppercase(Name);
+  for I := 1 to ParamCount do begin
+    Argument := Uppercase(ParamStr(I));
+    if (Argument = Prefix) or (Copy(Argument, 1, Length(Prefix) + 1) = Prefix + '=') then begin
+      Result := True; exit;
+    end;
+  end;
+end;
+
+function ReadInteractiveParameter(Name: String; var Present: Boolean; var Value: String): String;
+var
+  I: Integer;
+  Argument, Prefix: String;
+begin
+  Result := '';
+  Present := False;
+  Value := '';
+  Prefix := '/' + Uppercase(Name);
+  for I := 1 to ParamCount do begin
+    Argument := ParamStr(I);
+    if Uppercase(Argument) = Prefix then begin
+      Result := InteractiveUpdateFailure('parameters', Lowercase(Name) + '_missing_value'); exit;
+    end;
+    if Uppercase(Copy(Argument, 1, Length(Prefix) + 1)) = Prefix + '=' then begin
+      if Present then begin
+        Result := InteractiveUpdateFailure('parameters', Lowercase(Name) + '_duplicate'); exit;
+      end;
+      Present := True;
+      Value := Copy(Argument, Length(Prefix) + 2, Length(Argument));
+      if Value = '' then begin
+        Result := InteractiveUpdateFailure('parameters', Lowercase(Name) + '_empty'); exit;
+      end;
+    end;
+  end;
+end;
+
+{ No UNC/device/relative paths, ADS, dot components, trailing dots/spaces, or
+  ambiguous separators. Existing directories are checked separately for reparse points. }
+function IsInteractiveOrdinaryPath(Path: String): Boolean;
+var
+  I, ComponentStart: Integer;
+  Character: Char;
+  Drive: String;
+begin
+  Result := False;
+  if Length(Path) < 3 then exit;
+  Drive := Uppercase(Copy(Path, 1, 1));
+  if (Drive < 'A') or (Drive > 'Z') or (Path[2] <> ':') or (Path[3] <> '\') then exit;
+  if Pos('..', Path) > 0 then exit;
+  ComponentStart := 4;
+  for I := 4 to Length(Path) do begin
+    Character := Path[I];
+    if (Ord(Character) < 32) or (Character = ':') or (Character = '/') or
+       (Character = '"') or (Character = '*') or (Character = '?') or
+       (Character = '<') or (Character = '>') or (Character = '|') then exit;
+    if Character = '\' then begin
+      if (I = ComponentStart) or (Path[I - 1] = '.') or (Path[I - 1] = ' ') then exit;
+      ComponentStart := I + 1;
+    end;
+  end;
+  if Length(Path) > 3 then
+    if (ComponentStart > Length(Path)) or (Path[Length(Path)] = '.') or
+       (Path[Length(Path)] = ' ') then exit;
+  Result := True;
+end;
+
+function ValidateInteractiveDirectories(Directory: String): String;
+var
+  Path: String;
+  Attributes, WinError: LongWord;
+begin
+  Result := '';
+  Path := Directory;
+  while True do begin
+    Attributes := GetInteractiveFileAttributes(Path);
+    if Attributes = $FFFFFFFF then begin
+      WinError := NativeGetLastError();
+      Log('ERROR: installer-interactive-update phase=path reason=directory_attributes_failed win32=' + IntToStr(WinError));
+      Result := InteractiveUpdateFailure('path', 'directory_unavailable'); exit;
+    end;
+    if ((Attributes and $10) = 0) or ((Attributes and $400) <> 0) then begin
+      Result := InteractiveUpdateFailure('path', 'not_ordinary_directory'); exit;
+    end;
+    if Length(Path) = 3 then exit;
+    Path := RemoveBackslashUnlessRoot(ExtractFileDir(Path));
+  end;
+end;
+
+function IsInteractiveJobId(Value: String): Boolean;
+var
+  I: Integer;
+  Character: Char;
+begin
+  Result := False;
+  { ApplicationUpdateViewModel creates Guid.NewGuid().ToString("N") task directories. }
+  if Length(Value) <> 32 then exit;
+  Value := Lowercase(Value);
+  for I := 1 to Length(Value) do begin
+    Character := Value[I];
+    if not (((Character >= '0') and (Character <= '9')) or
+      ((Character >= 'a') and (Character <= 'f'))) then exit;
+  end;
+  Result := True;
+end;
+
+function ValidateInteractiveStatusPath(): String;
+var
+  Root, JobDirectory: String;
+begin
+  Result := '';
+  if not IsInteractiveOrdinaryPath(InteractiveUpdateStatusPath) then begin
+    Result := InteractiveUpdateFailure('path', 'invalid_status_path'); exit;
+  end;
+  Root := RemoveBackslashUnlessRoot(ExpandConstant('{localappdata}\DanmuApi\app-updates'));
+  JobDirectory := ExtractFileDir(InteractiveUpdateStatusPath);
+  if (CompareText(ExtractFileDir(JobDirectory), Root) <> 0) or
+     not IsInteractiveJobId(ExtractFileName(JobDirectory)) or
+     (ExtractFileName(InteractiveUpdateStatusPath) <> 'installer.status') then begin
+    Result := InteractiveUpdateFailure('path', 'status_outside_update_job'); exit;
+  end;
+  Result := ValidateInteractiveDirectories(JobDirectory);
+end;
+
+function InitializeInteractiveUpdateParameters(): String;
+var
+  Present: Boolean;
+  Value: String;
+  Attributes, WinError: LongWord;
+begin
+  Result := '';
+  InteractiveUpdateMode := False;
+  Result := ReadInteractiveParameter('UPDATEUI', Present, Value);
+  if Result <> '' then exit;
+  if not Present then begin
+    if HasSetupParameter('UPDATESTATUS') then
+      Result := InteractiveUpdateFailure('parameters', 'status_without_updateui');
+    exit;
+  end;
+  if Value <> '1' then begin
+    Result := InteractiveUpdateFailure('parameters', 'unsupported_updateui'); exit;
+  end;
+  if HasSetupParameter('UPDATEPARENT') or HasSetupParameter('UPDATEREADY') then begin
+    Result := InteractiveUpdateFailure('parameters', 'mixed_update_protocols'); exit;
+  end;
+  if WizardSilent or HasSetupParameter('SILENT') or HasSetupParameter('VERYSILENT') or
+     HasSetupParameter('SUPPRESSMSGBOXES') then begin
+    Result := InteractiveUpdateFailure('parameters', 'interactive_mode_required'); exit;
+  end;
+  if HasSetupParameter('TASKS') or HasSetupParameter('MERGETASKS') or HasSetupParameter('NOICONS') then begin
+    Result := InteractiveUpdateFailure('parameters', 'shortcut_override_forbidden'); exit;
+  end;
+  Result := ReadInteractiveParameter('DIR', Present, Value);
+  if Result <> '' then exit;
+  if not Present then begin
+    Result := InteractiveUpdateFailure('parameters', 'dir_required'); exit;
+  end;
+  InteractiveUpdateDirectory := RemoveBackslashUnlessRoot(Value);
+  if not IsInteractiveOrdinaryPath(InteractiveUpdateDirectory) then begin
+    Result := InteractiveUpdateFailure('path', 'invalid_install_directory'); exit;
+  end;
+  Result := ValidateInteractiveDirectories(InteractiveUpdateDirectory);
+  if Result <> '' then exit;
+  Attributes := GetInteractiveFileAttributes(AddBackslash(InteractiveUpdateDirectory) + 'DanmuApi.App.exe');
+  if Attributes = $FFFFFFFF then begin
+    WinError := NativeGetLastError();
+    Log('ERROR: installer-interactive-update phase=path reason=target_attributes_failed win32=' + IntToStr(WinError));
+    Result := InteractiveUpdateFailure('path', 'target_unavailable'); exit;
+  end;
+  if ((Attributes and $10) <> 0) or ((Attributes and $400) <> 0) then begin
+    Result := InteractiveUpdateFailure('path', 'not_ordinary_target'); exit;
+  end;
+  Result := ReadInteractiveParameter('UPDATESTATUS', Present, InteractiveUpdateStatusPath);
+  if Result <> '' then exit;
+  if not Present then begin
+    Result := InteractiveUpdateFailure('parameters', 'status_required'); exit;
+  end;
+  Result := ValidateInteractiveStatusPath();
+  if Result <> '' then exit;
+  if FileExists(InteractiveUpdateStatusPath) or DirExists(InteractiveUpdateStatusPath) then begin
+    Result := InteractiveUpdateFailure('status', 'status_already_exists'); exit;
+  end;
+  InteractiveUpdateMode := True;
+end;
+
+function CreateInteractiveUpdateStatus(): String;
+var
+  Handle, BytesWritten, WinError: LongWord;
+  Text: AnsiString;
+begin
+  Result := ValidateInteractiveStatusPath();
+  if Result <> '' then exit;
+  { CREATE_NEW rejects reused jobs and closes the check/create race. Never overwrite
+    an initial marker; the helper must also inspect Setup exit code and original EXE hash. }
+  Handle := CreateFile(InteractiveUpdateStatusPath, $40000000, 0, 0, 1, $80, 0);
+  if Handle = $FFFFFFFF then begin
+    WinError := NativeGetLastError();
+    Log('ERROR: installer-interactive-update phase=status reason=create_new_failed win32=' + IntToStr(WinError));
+    Result := InteractiveUpdateFailure('status', 'ready_create_failed'); exit;
+  end;
+  try
+    Text := 'ready';
+    if not WriteManualFile(Handle, Text, Length(Text), BytesWritten, 0) then begin
+      WinError := NativeGetLastError();
+      Log('ERROR: installer-interactive-update phase=status reason=ready_write_failed win32=' + IntToStr(WinError));
+      Result := InteractiveUpdateFailure('status', 'ready_write_failed');
+    end else if BytesWritten <> LongWord(Length(Text)) then
+      Result := InteractiveUpdateFailure('status', 'ready_short_write');
+  finally
+    if not CloseHandle(Handle) then begin
+      WinError := NativeGetLastError();
+      Log('ERROR: installer-interactive-update phase=status reason=ready_close_failed win32=' + IntToStr(WinError));
+      Result := InteractiveUpdateFailure('status', 'ready_close_failed');
+    end;
+  end;
+  if Result = '' then InteractiveUpdateStatus := 'ready';
+end;
+
+procedure WriteInteractiveUpdateStatus(Value: String);
+var
+  Failure: String;
+  Attributes, WinError: LongWord;
+begin
+  if not InteractiveUpdateMode then exit;
+  { Never regress installing to prepared if Inno calls preparation again. Unknown,
+    missing or partial markers cannot become evidence of an untouched cancellation. }
+  if not (((Value = 'prepared') and ((InteractiveUpdateStatus = 'ready') or (InteractiveUpdateStatus = 'prepared'))) or
+          ((Value = 'installing') and (InteractiveUpdateStatus = 'prepared')) or
+          ((Value = 'installed') and (InteractiveUpdateStatus = 'installing'))) then
+    RaiseException(InteractiveUpdateFailure('status', 'invalid_transition'));
+  Failure := ValidateInteractiveStatusPath();
+  if Failure <> '' then RaiseException(Failure);
+  Attributes := GetInteractiveFileAttributes(InteractiveUpdateStatusPath);
+  if Attributes = $FFFFFFFF then begin
+    WinError := NativeGetLastError();
+    Log('ERROR: installer-interactive-update phase=status reason=marker_attributes_failed win32=' + IntToStr(WinError));
+    RaiseException(InteractiveUpdateFailure('status', 'marker_unavailable'));
+  end;
+  if ((Attributes and $10) <> 0) or ((Attributes and $400) <> 0) then
+    RaiseException(InteractiveUpdateFailure('status', 'not_ordinary_marker'));
+  if not SaveStringToFile(InteractiveUpdateStatusPath, Value, False) then
+    RaiseException(InteractiveUpdateFailure('status', Value + '_write_failed'));
+  InteractiveUpdateStatus := Value;
+  Log('installer-interactive-update phase=status state=' + Value);
+end;
+
+function InitializeSetup(): Boolean;
+var
+  Version, Name, Failure: String;
+begin
+  Result := False;
+  Failure := InitializeInteractiveUpdateParameters();
+  if Failure <> '' then begin
+    MsgBox(Failure, mbError, MB_OK); exit;
+  end;
   if RegQueryStringValue(RegRoot, CurrentUninstall, 'DisplayVersion', Version) then
     if CompareVersion(Version, '{#AppVersion}') > 0 then begin
       MsgBox('已安装更新版本，不能降级。', mbError, MB_OK);
       exit;
     end;
   LegacyPresent := MsiQueryProductState(LegacyCode) = 5;
+  if InteractiveUpdateMode and LegacyPresent then begin
+    MsgBox(InteractiveUpdateFailure('parameters', 'legacy_migration_requires_manual_install'), mbError, MB_OK); exit;
+  end;
   if LegacyPresent then begin
     if not RegQueryStringValue(RegRoot, LegacyUninstall, 'DisplayName', Name) or
        not RegQueryStringValue(RegRoot, LegacyUninstall, 'DisplayVersion', Version) then begin
@@ -173,13 +444,33 @@ begin
     RegQueryStringValue(RegRoot, LegacyUninstall, 'InstallLocation', LegacyDirectory);
     if MsgBox('检测到 Kotlin 测试版。安装将移除旧应用并保留核心、配置和日志。请先从旧版托盘退出并停止服务。继续？', mbConfirmation, MB_YESNO) <> IDYES then exit;
   end;
+  if InteractiveUpdateMode then begin
+    Failure := CreateInteractiveUpdateStatus();
+    if Failure <> '' then begin
+      MsgBox(Failure, mbError, MB_OK); exit;
+    end;
+  end;
   Result := True;
 end;
 
 procedure InitializeWizard();
 begin
-  if LegacyPresent and (LegacyDirectory <> '') then
+  if InteractiveUpdateMode then begin
+    WizardForm.DirEdit.Text := InteractiveUpdateDirectory;
+    WizardForm.DirEdit.Enabled := False;
+    WizardForm.DirBrowseButton.Enabled := False;
+    WizardForm.GroupEdit.Enabled := False;
+    WizardForm.GroupBrowseButton.Enabled := False;
+    WizardForm.NoIconsCheck.Enabled := False;
+    WizardForm.TasksList.Enabled := False;
+  end else if LegacyPresent and (LegacyDirectory <> '') then
     WizardForm.DirEdit.Text := RemoveBackslashUnlessRoot(LegacyDirectory);
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := InteractiveUpdateMode and ((PageID = wpSelectDir) or
+    (PageID = wpSelectProgramGroup) or (PageID = wpSelectTasks));
 end;
 
 function OpenProcess(Access: LongWord; Inherit: Boolean; Pid: LongWord): LongWord;
@@ -691,6 +982,8 @@ end;
 
 function ManualExitAllowsPostInstallRun(): Boolean;
 begin
+  { Only the original-user update helper may launch after an interactive update. }
+  if InteractiveUpdateMode then begin Result := False; exit; end;
   if ManualExitStarted and (not ManualExitPrepared or not ManualExitReleased) then
     RaiseException(ManualExitFailure('run', 'release_not_confirmed'));
   Result := True;
@@ -782,6 +1075,49 @@ begin
   Log('installer-stop-target reason=stopped');
 end;
 
+function CheckInteractiveUpdateTargetStopped(): String;
+var
+  Handle, Attributes, WinError: LongWord;
+begin
+  Result := '';
+  if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')), InteractiveUpdateDirectory) <> 0 then begin
+    Result := InteractiveUpdateFailure('prepare', 'install_directory_changed'); exit;
+  end;
+  Result := ValidateInteractiveDirectories(InteractiveUpdateDirectory);
+  if Result <> '' then exit;
+  Attributes := GetInteractiveFileAttributes(TargetAppExecutable());
+  if Attributes = $FFFFFFFF then begin
+    WinError := NativeGetLastError();
+    Log('ERROR: installer-interactive-update phase=prepare reason=target_attributes_failed win32=' + IntToStr(WinError));
+    Result := InteractiveUpdateFailure('prepare', 'target_unavailable'); exit;
+  end;
+  if ((Attributes and $10) <> 0) or ((Attributes and $400) <> 0) then begin
+    Result := InteractiveUpdateFailure('prepare', 'not_ordinary_target'); exit;
+  end;
+  { The helper already waited for the original app to exit. A new instance or any
+    unclassified probe failure must stop this update; never force-stop it as manual install does. }
+  Handle := CreateFile(TargetAppExecutable(), $40000000, 0, 0, 3, $80, 0);
+  if Handle = $FFFFFFFF then begin
+    WinError := NativeGetLastError();
+    Log('ERROR: installer-interactive-update phase=prepare reason=target_probe_failed win32=' + IntToStr(WinError));
+    Result := '弹幕 API 已重新运行或目标文件被占用，已停止更新。请完全退出应用后重试。' + #13#10 +
+      '错误码 ' + IntToStr(WinError) + '。安装日志：' + ExpandConstant('{log}');
+    exit;
+  end;
+  if not CloseHandle(Handle) then begin
+    WinError := NativeGetLastError();
+    Log('ERROR: installer-interactive-update phase=prepare reason=target_close_failed win32=' + IntToStr(WinError));
+    Result := InteractiveUpdateFailure('prepare', 'target_close_failed');
+  end;
+end;
+
+function PrepareInteractiveUpdate(): String;
+begin
+  Result := CheckInteractiveUpdateTargetStopped();
+  if Result <> '' then exit;
+  WriteInteractiveUpdateStatus('prepared');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   LockPath, ReadyPath: String;
@@ -824,6 +1160,9 @@ begin
       end;
       CloseHandle(Handle);
     end;
+  end else if InteractiveUpdateMode then begin
+    Result := PrepareInteractiveUpdate();
+    if Result <> '' then exit;
   end else begin
     { 手工安装：没有运行实例就直接安装；有实例时问一次，同意后强制停止再继续。
       旧的 BeginManualExit 控制器不再进入这条路径（代码与测试保留，未再调用）。 }
@@ -854,6 +1193,13 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Failure: String;
 begin
+  if (CurStep = ssInstall) and InteractiveUpdateMode then begin
+    Failure := CheckInteractiveUpdateTargetStopped();
+    if Failure <> '' then RaiseException(Failure);
+    { ssInstall runs before the first installed file is written. Failure to publish
+      installing aborts explicitly, so ready/prepared never survives a started copy. }
+    WriteInteractiveUpdateStatus('installing');
+  end;
   if CurStep = ssInstall then EnsureManualExit();
   if CurStep = ssPostInstall then begin
     if ManualExitStarted then begin
@@ -861,6 +1207,7 @@ begin
       Failure := FinishManualExit(0);
       if Failure <> '' then RaiseException(Failure);
     end;
+    if InteractiveUpdateMode then WriteInteractiveUpdateStatus('installed');
   end;
 end;
 

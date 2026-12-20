@@ -24,7 +24,8 @@ public static partial class BundledRuntimePreparer
     private const string Transaction = ".bundled-runtime-transaction";
     private const string HashMode = "hash";
     private const string MetadataMode = "metadata";
-    private const int MaxCriticalEntries = 64; // Legacy identities retain their existing bound; outbound uses 56.
+    // Includes every top-level package.json sentinel (old + new dan-any dual layout); 16 KiB receipt limit still applies.
+    private const int MaxCriticalEntries = 64;
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
     private static readonly HashSet<string> Hosts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -33,7 +34,7 @@ public static partial class BundledRuntimePreparer
         "nodejs-project/runtime-polyfills.js", "nodejs-project/runtime_asset_layout.txt",
         "nodejs-project/startup-failure.js", "nodejs-project/worker-proxy.js",
         "nodejs-project/app-outbound-bridge.js", "nodejs-project/app-outbound-runtime.js",
-        "nodejs-project/app-outbound-diagnostics.js", "nodejs-project/app-outbound-errors.js",
+        "nodejs-project/app-outbound-diagnostics.js", "nodejs-project/app-outbound-errors.js", "nodejs-project/app-proxy-routing.js",
         "nodejs-project/outbound/danmu-outbound.exe", "nodejs-project/outbound/outbound-build.json",
         "nodejs-project/outbound/OUTBOUND-LICENSE.txt", "nodejs-project/outbound/OUTBOUND-UPSTREAM.txt",
         "nodejs-project/outbound/outbound-source.zip", "nodejs-project/outbound/OUTBOUND-NOTICES.txt",
@@ -443,7 +444,7 @@ public static partial class BundledRuntimePreparer
         return entries;
     }
 
-    private static void ValidateEntries(List<Entry> entries)
+    private static void ValidateEntries(List<Entry> entries, bool allowPreNetworkState = false)
     {
         if (entries.Count == 0 || entries.Select(e => e.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
             throw new IOException("运行依赖清单为空或包含重复路径。");
@@ -461,14 +462,19 @@ public static partial class BundledRuntimePreparer
         {
             // Outbound is one app-owned payload, never an arbitrary executable directory.
             foreach (var required in Hosts)
+            {
+                // Only a historical deployed marker/journal may predate network routing. New
+                // manifests and build identities must still contain the complete current payload.
+                if (allowPreNetworkState && required == "nodejs-project/app-proxy-routing.js") continue;
                 if (!names.Contains(required)) throw new IOException($"出站运行环境清单缺少受管文件：{required}");
+            }
         }
     }
 
     private static void ValidateState(State state)
     {
         if (state.Schema != 1 || state.Files is null) throw new IOException("运行依赖状态版本无效。");
-        ValidateEntries(state.Files);
+        ValidateEntries(state.Files, allowPreNetworkState: true);
         if (state.Version != Version(state.Files) || state.Files.Any(e => e.Length < 0 || e.LastWrite <= 0 || e.Created <= 0))
             throw new IOException("运行依赖状态校验失败。");
     }

@@ -133,7 +133,7 @@ public static partial class BundledRuntimePreparer
             !System.Text.RegularExpressions.Regex.IsMatch(build.Version, "\\A[0-9A-F]{64}\\z") || build.Files is null)
             throw new IOException("安装包运行环境版本记录无效。");
         ValidateEntries(build.Files);
-        if (build.Files.Count > (HasOutbound(build.Files) ? 56 : MaxCriticalEntries)) throw new IOException("安装包关键入口数量超过限制。");
+        if (build.Files.Count > MaxCriticalEntries) throw new IOException("安装包关键入口数量超过限制。");
         if (build.Files.Any(entry => entry.Mode is not (null or HashMode or MetadataMode)))
             throw new IOException("安装包关键入口校验模式无效。");
         if (HasOutbound(build.Files) && build.Files.Any(e =>

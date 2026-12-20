@@ -669,6 +669,7 @@ public sealed partial class ConfigurationPageViewModel : ViewModelBase, IAsyncDi
             CoreEnvType.Select => ConfigurationEditorTemplate.Select,
             CoreEnvType.MultiSelect => ConfigurationEditorTemplate.MultiSelect,
             CoreEnvType.Map => ConfigurationEditorTemplate.Mapping,
+            CoreEnvType.Combo => ConfigurationEditorTemplate.Text,
             _ => ConfigurationEditorTemplate.Text,
         };
     }
@@ -747,6 +748,7 @@ public sealed partial class ConfigurationPageViewModel : ViewModelBase, IAsyncDi
         CoreEnvType.Select => "单选",
         CoreEnvType.MultiSelect => "多选",
         CoreEnvType.Map => "规则",
+        CoreEnvType.Combo => "可选文本",
         _ => type.ToString(),
     };
 

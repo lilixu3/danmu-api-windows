@@ -15,7 +15,10 @@ const SOURCES = new Map([
   ['danmaku-cn.myani.org', 'animeko'],
   ['s1.animeko.openani.org', 'animeko'],
   ['api.bangumi.vip', 'animeko'],
+  ['m.douban.com', 'douban'],
+  ['api.douban.com', 'douban'],
 ]);
+const { routeFor, proxyFetch, requestThroughProxy, setProxySettingsReader, fetchForCoreAgent } = require('./app-proxy-routing.js');
 const PREFIX = 'x-danmu-outbound-';
 const CONNECTION_OPTIONS = [
   'ca', 'cert', 'key', 'pfx', 'passphrase', 'crl', 'dhparam', 'ciphers', 'sigalgs', 'ecdhCurve',
@@ -28,17 +31,19 @@ const POOL_OPTIONS = new Set([
   'keepAlive', 'keepAliveMsecs', 'maxSockets', 'maxFreeSockets', 'maxTotalSockets', 'scheduling',
   'timeout', 'noDelay', 'maxCachedSessions',
 ]);
-function ordinaryAgent(agent) {
+function ordinaryAgent(agent, protocol = 'https:') {
   if (agent == null || agent === false) return true;
-  // Only the stock HTTPS Agent with pooling options can hand its transport to Go.
+  // Only a stock Agent with pooling options can hand over its transport.
   // Subclasses and instance overrides may enforce routing, client certificates or trust.
-  if (Object.getPrototypeOf(agent) !== https.Agent.prototype || agent.protocol !== 'https:' || agent.defaultPort !== 443) return false;
+  const prototype = protocol === 'http:' ? http.Agent.prototype : https.Agent.prototype;
+  const port = protocol === 'http:' ? 80 : 443;
+  if (Object.getPrototypeOf(agent) !== prototype || agent.protocol !== protocol || agent.defaultPort !== port) return false;
   for (const method of ['createConnection', 'addRequest', 'createSocket', 'getName', 'reuseSocket', 'keepSocketAlive']) {
-    if (agent[method] !== https.Agent.prototype[method]) return false;
+    if (agent[method] !== prototype[method]) return false;
   }
   return Object.entries(agent.options || {}).every(([name, value]) =>
     POOL_OPTIONS.has(name) || name === 'path' && value === null ||
-    name === 'defaultPort' && value === 443 || name === 'protocol' && value === 'https:' ||
+    name === 'defaultPort' && value === port || name === 'protocol' && value === protocol ||
     name === 'proxyEnv' && value === undefined);
 }
 
@@ -51,13 +56,17 @@ function hasProxy(source, env) {
   });
 }
 function eligible(target, snapshot, env, options = {}) {
-  if (!snapshot?.config?.enabled && !snapshot?.blockTargets) return false;
+  const route = routeFor(target, snapshot?.config?.proxy);
+  if (route.mode === 'proxy' || route.mode === 'direct') return false;
+  const explicit = snapshot?.config?.proxy?.enabled && snapshot.config.proxy.rules?.[route.source];
+  if (explicit === 'inherit') return false;
+  if (!snapshot?.config?.enabled && !snapshot?.blockTargets && route.mode !== 'enhanced') return false;
   const source = SOURCES.get(target.hostname);
   if (!source || target.protocol !== 'https:' || (target.port && target.port !== '443') || target.username || target.password) return false;
   // Failed config reads invalidate routing selection, not just helper readiness.
   // Prior sources (even a valid disabled empty list) are diagnostics, not consent
   // to bypass enhancement. Healthy config/helper failures still respect selection.
-  if ((!snapshot.selectionInvalid && !snapshot.config.sources.includes(source)) || hasProxy(source, env)) return false;
+  if (route.mode !== 'enhanced' && ((!snapshot.selectionInvalid && !snapshot.config.sources.includes(source)) || hasProxy(source, env))) return false;
   // Respect explicitly selected transports and proxy agents. Ordinary keepalive
   // agents remain eligible; pooling happens in Go for those requests.
   if (options.dispatcher || !ordinaryAgent(options.agent)) return false;
@@ -183,6 +192,7 @@ function nodeHeaders(headers) {
 // cache; all workers receive the same endpoint owned by the host runtime.
 function installBridge({ snapshot = {}, env = () => process.env } = {}) {
   let current = snapshot;
+  setProxySettingsReader(() => current.config?.proxy);
   let stopped = false;
   const requests = new Set();
   const nativeFetch = globalThis.fetch;
@@ -190,11 +200,51 @@ function installBridge({ snapshot = {}, env = () => process.env } = {}) {
 
   async function enhancedFetch(input, init) {
     const initialURL = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+    const route = routeFor(initialURL, current.config?.proxy);
+    if (!stopped && current.selectionInvalid && (route.source || SOURCES.has(initialURL.hostname))) throw new Error(current.reason || 'OUTBOUND_CONFIG_INVALID: Network routing is blocked');
+    // 1.22+ pins validated public DNS answers by passing its own undici Agent as `dispatcher`.
+    const coreDispatcherFetch = !stopped && init?.dispatcher ? fetchForCoreAgent(init.dispatcher) : null;
+    if (!stopped && route.mode === 'proxy') {
+      const transport = init || {};
+      if ((init?.integrity ?? input?.integrity) || new Headers(init?.headers ?? input?.headers).has('host') || (transport.dispatcher && !coreDispatcherFetch) || !ordinaryAgent(transport.agent, initialURL.protocol) || CONNECTION_OPTIONS.some(key => key in transport)) throw new TypeError('Selected proxy cannot represent custom transport, Host or integrity options');
+      let proxyInit = init;
+      if (coreDispatcherFetch) { proxyInit = { ...init }; delete proxyInit.dispatcher; }
+      const controller=new AbortController();requests.add(controller);
+      try {
+        const response=await proxyFetch(input,proxyInit,{...route,stopSignal:controller.signal},nativeFetch);
+        const reader=response.body?.getReader();
+        if(!reader){requests.delete(controller);return decorateResponse(response,response.url,response.redirected,response.type);}
+        const cleanup=()=>requests.delete(controller);
+        const body=new ReadableStream({
+          async pull(stream){try{const part=await reader.read();if(part.done){cleanup();stream.close();}else stream.enqueue(part.value);}catch(error){cleanup();stream.error(error);}},
+          async cancel(reason){cleanup();await reader.cancel(reason);},
+        });
+        return decorateResponse(new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers}),response.url,response.redirected,response.type);
+      }catch(error){requests.delete(controller);throw error;}
+    }
+    if (coreDispatcherFetch) {
+      const { dispatcher: _dispatcher, ...withoutDispatcher } = init;
+      const strippedIntegrity = withoutDispatcher.integrity !== undefined ? withoutDispatcher.integrity : input?.integrity;
+      const strippedHeaders = withoutDispatcher.headers !== undefined ? withoutDispatcher.headers : input?.headers;
+      // Enhanced direct (explicit route or legacy config.enabled sources) owns the transport
+      // via the Go helper, so only the core's own pinned dispatcher is dropped there.
+      const helperEligible = route.mode !== 'direct' && !strippedIntegrity &&
+        !new Headers(strippedHeaders).has('host') &&
+        eligible(initialURL, current, env(), withoutDispatcher);
+      if (helperEligible || route.mode === 'enhanced') {
+        init = withoutDispatcher;
+      } else if (typeof input === 'string' || input instanceof URL) {
+        // Pair the core's dispatcher with fetch() from the same undici package instead of
+        // handing an Agent from one undici copy to another (Node 27 built-in fetch mismatch).
+        return coreDispatcherFetch(input, init);
+      }
+    }
     // Integrity is enforced by native fetch while reading the final response.
     // We cannot reproduce it on the local proxy response. Request + init uses
     // init overrides, including an explicitly empty integrity/header override.
     const integrity = init?.integrity !== undefined ? init.integrity : input?.integrity;
     const inputHeaders = init?.headers !== undefined ? init.headers : input?.headers;
+    if (!stopped && route.mode === 'enhanced' && (integrity || new Headers(inputHeaders).has('host') || !eligible(initialURL, current, env(), init || {}))) throw new TypeError('OUTBOUND_UNSUPPORTED_REQUEST: Selected enhanced route cannot represent this request');
     if (stopped || integrity || new Headers(inputHeaders).has('host') || !eligible(initialURL, current, env(), init || {})) return nativeFetch(input, init);
     ready(current);
     let request = new Request(input, init);
@@ -209,6 +259,7 @@ function installBridge({ snapshot = {}, env = () => process.env } = {}) {
       const budget = deadline - Date.now();
       if (budget <= 0) throw new DOMException('增强直连请求超时', 'TimeoutError');
       let response;
+      if (route.mode === 'enhanced' && !eligible(target, current, env(), init || {})) throw new TypeError('OUTBOUND_UNSUPPORTED_TARGET: Selected enhanced route cannot represent redirect target');
       if (eligible(target, current, env(), init || {})) {
         ready(current);
         const controller = new AbortController(); requests.add(controller);
@@ -271,7 +322,17 @@ function installBridge({ snapshot = {}, env = () => process.env } = {}) {
       if (stopped) return original.apply(this, args);
       let parsed;
       try { parsed = normalizeRequest(args, protocol); } catch { return original.apply(this, args); }
+      const route = routeFor(parsed.target, current.config?.proxy);
+      if (current.selectionInvalid && (route.source || SOURCES.has(parsed.target.hostname))) throw new Error(current.reason || 'OUTBOUND_CONFIG_INVALID: Network routing is blocked');
+      if (route.mode === 'proxy') {
+        if (!parsed.rawTargetSupported || parsed.hasHost || parsed.options.dispatcher || (parsed.options.agent && !ordinaryAgent(parsed.options.agent, parsed.target.protocol)) || CONNECTION_OPTIONS.some(key => key in parsed.options)) throw new TypeError('Selected proxy cannot represent custom transport or Host options');
+        const options = {...parsed.options, headers:parsed.options.headers || {}, signal:parsed.options.signal || AbortSignal.timeout(30000)};
+        const request = requestThroughProxy(parsed.target, options, route.node, parsed.callback);
+        requests.add(request); request.once('close',()=>requests.delete(request));
+        return request;
+      }
       const effectiveOptions = { ...parsed.options, agent: parsed.options.agent ?? (protocol === 'https:' ? https.globalAgent : http.globalAgent) };
+      if (route.mode === 'enhanced' && (!parsed.rawTargetSupported || parsed.hasHost || !eligible(parsed.target, current, env(), effectiveOptions))) throw new TypeError('OUTBOUND_UNSUPPORTED_REQUEST: Selected enhanced route cannot represent this request');
       if (!parsed.rawTargetSupported || parsed.hasHost || !eligible(parsed.target, current, env(), effectiveOptions)) return original.apply(this, args);
       ready(current);
       const endpoint = new URL(current.endpoint);
@@ -351,6 +412,7 @@ function installBridge({ snapshot = {}, env = () => process.env } = {}) {
       if (globalThis.fetch === enhancedFetch) globalThis.fetch = nativeFetch;
       http.request = originals.httpRequest; http.get = originals.httpGet;
       https.request = originals.httpsRequest; https.get = originals.httpsGet;
+      setProxySettingsReader(() => undefined);
       syncBuiltinESMExports();
     },
   };

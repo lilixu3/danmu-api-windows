@@ -133,6 +133,39 @@ function locate(parent, name) {
   }
   throw Error('Missing required package');
 }
+const DAN_ANY_NAME = '@dan-uni/dan-any';
+const LEGACY_DAN_ANY_VERSION = '2.3.9';
+const DAN_ANY_BRIDGE_VERSION = new Set(['3.4.1', '3.4.2']);
+// 1.22 起核心声明 @dan-uni/dan-any ^3.4.2；旧核心仍声明 ^2.3.9。App 内置的 v3 包自 3.4.1 起
+// 提供 compat/adapters.mjs 与 compat/pure.mjs 两个旧入口转发模块，并与 ASS 扩展目录下的
+// 2.3.9 共用同一 UniDB，因此旧核心的 ^2.3.9 声明可由这套双版本布局满足。
+function satisfiesWithDanAnyBridge(dir, meta, range) {
+  if (!DAN_ANY_BRIDGE_VERSION.has(meta.version)) return false;
+  const bridgeExports = meta.exports && typeof meta.exports === 'object' ? meta.exports : null;
+  if (!bridgeExports || bridgeExports['./adapters'] !== './compat/adapters.mjs' ||
+      bridgeExports['./core/main/pure'] !== './compat/pure.mjs') return false;
+  for (const bridge of ['compat/adapters.mjs', 'compat/pure.mjs']) {
+    const file = path.join(dir, bridge);
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return false;
+  }
+  const marker = path.join('node_modules', '@dan-uni', 'dan-any');
+  const normalized = path.resolve(dir);
+  if (!normalized.toLowerCase().endsWith(marker.toLowerCase())) return false;
+  const modulesRoot = normalized.slice(0, normalized.length - marker.length);
+  const legacyDir = path.join(modulesRoot, 'node_modules', '@dan-uni', 'dan-any-ext-ass', 'node_modules', '@dan-uni', 'dan-any');
+  try {
+    safe(legacyDir);
+    const legacy = json(path.join(legacyDir, 'package.json'));
+    if (legacy.name !== DAN_ANY_NAME || legacy.version !== LEGACY_DAN_ANY_VERSION) return false;
+    for (const entryFile of ['dist/adapters.mjs', 'dist/core/main/pure.mjs']) {
+      const file = path.join(legacyDir, entryFile);
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return false;
+    }
+    return satisfies(range, legacy.version);
+  } catch {
+    return false;
+  }
+}
 const issues = [], visited = new Set();
 let total = 0;
 function walk(parent, pkg, publicRoot = null, depth = 0) {
@@ -147,7 +180,9 @@ function walk(parent, pkg, publicRoot = null, depth = 0) {
       const meta = json(path.join(dir, 'package.json'));
       if (meta.name !== name || typeof meta.version !== 'string') throw Error('Invalid package name/version');
       noteEngines(name, meta);
-      if (!satisfies(range, meta.version)) throw Error('Installed version ' + meta.version + ' does not satisfy declaration');
+      if (!satisfies(range, meta.version) &&
+          !(name === DAN_ANY_NAME && satisfiesWithDanAnyBridge(dir, meta, range)))
+        throw Error('Installed version ' + meta.version + ' does not satisfy declaration');
       const ref = pathToFileURL(path.join(parent, '__danmu_dependency_probe__.mjs'));
       const entry = pkg.type === 'module' ? fileURLToPath(import.meta.resolve(name, ref.href)) : createRequire(ref).resolve(name);
       safe(entry);

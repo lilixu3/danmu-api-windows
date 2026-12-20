@@ -8,6 +8,7 @@ public enum CoreEnvType
     Select,
     MultiSelect,
     Map,
+    Combo,
 }
 
 public enum CoreEnvApplyMode

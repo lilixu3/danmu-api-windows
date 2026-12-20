@@ -1,4 +1,4 @@
-using CommunityToolkit.Mvvm.ComponentModel;
+﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DanmuApi.App.Services;
 using DanmuApi.Platform;
@@ -419,7 +419,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IAsyncDisposa
         new("storage", "运行目录与存储", "运行数据、日志和下载缓存"),
         new("backup", "备份与恢复", "本地备份、迁移和 WebDAV"),
         new("network", "网络与 GitHub", "代理线路和联网设置"),
-        new("outbound", "增强直连", "源站连接与测速"),
+        new("outbound", "网络设置", "来源线路与代理节点"),
         new("security", "安全", "Token 和访问控制"),
         new("diagnostics", "诊断", "运行诊断和日志入口"),
         new("about", "关于与更新", "版本和更新信息"),

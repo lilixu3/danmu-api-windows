@@ -64,6 +64,43 @@ public sealed class RuntimePreparationServiceTests
     public void PhaseTextMapsPreparerPhasesForTheBanner(string phase, string expected) =>
         Assert.Equal(expected, RuntimePreparationService.PhaseText(phase));
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QuietPreparationKeepsElapsedVisibleAndTerminalStateCannotBeOverwritten(bool fail)
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var heartbeat = new TaskCompletionSource<RuntimePreparationSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var service = new RuntimePreparationService(async (_, _, token) =>
+        {
+            await finish.Task.WaitAsync(token);
+            if (fail) throw new IOException("expected failure");
+        });
+        var snapshots = new List<RuntimePreparationSnapshot>();
+        service.Changed += (_, snapshot) =>
+        {
+            lock (snapshots) snapshots.Add(snapshot);
+            if (snapshot.State == RuntimePreparationState.Preparing && !snapshot.Message.Contains("已用 0 秒"))
+                heartbeat.TrySetResult(snapshot);
+        };
+        var prepare = service.PrepareAsync();
+        try
+        {
+            var snapshot = await heartbeat.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Contains("已用", snapshot.Message);
+            Assert.NotNull(service.StartBlockedReason);
+        }
+        finally { finish.TrySetResult(); }
+        await prepare;
+        Assert.Equal(fail ? RuntimePreparationState.Failed : RuntimePreparationState.Ready, service.Snapshot.State);
+        lock (snapshots)
+        {
+            var terminal = snapshots.FindIndex(value => value.State != RuntimePreparationState.Preparing);
+            Assert.True(terminal >= 0);
+            Assert.Equal(terminal + 1, snapshots.Count);
+        }
+    }
+
     [Fact]
     public async Task ShutdownCancelsInFlightPreparationAndNeverMarksReady()
     {

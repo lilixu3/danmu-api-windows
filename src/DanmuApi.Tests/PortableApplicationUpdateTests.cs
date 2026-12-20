@@ -6,6 +6,16 @@ namespace DanmuApi.Tests;
 
 public sealed class PortableApplicationUpdateTests
 {
+    private sealed class RecordingProgress(Action<PortableUpdateProgress>? observe = null) : IProgress<PortableUpdateProgress>
+    {
+        public List<PortableUpdateProgress> Reports { get; } = [];
+        public void Report(PortableUpdateProgress value)
+        {
+            Reports.Add(value);
+            observe?.Invoke(value);
+        }
+    }
+
     private static void WriteEntry(ZipArchive archive, string name, string content)
     {
         using var writer = new StreamWriter(archive.CreateEntry(name).Open());
@@ -34,7 +44,12 @@ public sealed class PortableApplicationUpdateTests
             ("runtime-bundle/SHA256SUMS.txt", "unchanged-sums"),
         };
         using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+        {
+            archive.CreateEntry("git/");
+            archive.CreateEntry("git/cmd/");
+            archive.CreateEntry("runtime-bundle\\");
             foreach (var (name, content) in package) WriteEntry(archive, name, content);
+        }
         // 已安装副本与包内逐字节相同，只有主程序不同。
         Directory.CreateDirectory(target);
         WriteInstalledFile(target, "DanmuApi.App.exe", "old-exe");
@@ -42,8 +57,13 @@ public sealed class PortableApplicationUpdateTests
         WriteInstalledFile(target, Path.Combine("git", "cmd", "git.exe"), "unchanged-git");
         WriteInstalledFile(target, Path.Combine("runtime-bundle", "SHA256SUMS.txt"), "unchanged-sums");
 
-        var result = PortableApplicationUpdate.ExtractChanged(zip, stage, target);
+        var comparing = new RecordingProgress();
+        var result = PortableApplicationUpdate.ExtractChanged(zip, stage, target, progress: comparing);
 
+        Assert.Equal(
+            [new("comparing", 0, 4), new("comparing", 1, 4), new("comparing", 2, 4),
+             new("comparing", 3, 4), new("comparing", 4, 4), new("comparing", 4, 4)],
+            comparing.Reports);
         Assert.Equal(["DanmuApi.App.exe"], result.Changed);
         Assert.Equal(
             [Path.Combine("libSkiaSharp.dll"), Path.Combine("git", "cmd", "git.exe"), Path.Combine("runtime-bundle", "SHA256SUMS.txt")],
@@ -52,6 +72,50 @@ public sealed class PortableApplicationUpdateTests
         Assert.False(File.Exists(Path.Combine(stage, "libSkiaSharp.dll")));
         Assert.False(File.Exists(Path.Combine(stage, "git", "cmd", "git.exe")));
         Assert.False(File.Exists(Path.Combine(stage, "runtime-bundle", "SHA256SUMS.txt")));
+
+        var backup = Path.Combine(directory.Path, "backup");
+        var replacing = new RecordingProgress();
+        PortableApplicationUpdate.Replace(target, stage, backup, result.Changed, progress: replacing);
+        Assert.Equal(
+            [new("backing-up", 0, 1), new("backing-up", 1, 1), new("replacing", 0, 1), new("replacing", 1, 1)],
+            replacing.Reports);
+        Assert.Equal("new-exe", File.ReadAllText(Path.Combine(target, "DanmuApi.App.exe")));
+        Assert.Equal("old-exe", File.ReadAllText(Path.Combine(backup, "DanmuApi.App.exe")));
+        foreach (var relative in result.Unchanged)
+        {
+            Assert.False(File.Exists(Path.Combine(backup, relative)));
+            Assert.Equal(package.Single(file => file.Name.Replace('/', Path.DirectorySeparatorChar) == relative).Content,
+                File.ReadAllText(Path.Combine(target, relative)));
+        }
+        PortableApplicationUpdate.Recover(target, backup);
+        Assert.Equal("old-exe", File.ReadAllText(Path.Combine(target, "DanmuApi.App.exe")));
+    }
+
+    [Fact]
+    public void ExtractChangedProgressCompletesWhenEveryFileIsAlreadyIdentical()
+    {
+        using var directory = new TemporaryDirectory();
+        var target = Path.Combine(directory.Path, "app");
+        var stage = Path.Combine(directory.Path, "stage");
+        var zip = Path.Combine(directory.Path, "update.zip");
+        using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+        {
+            foreach (var name in new[] { "DanmuApi.App.exe", "git/cmd/git.exe", "runtime-bundle/SHA256SUMS.txt" })
+            {
+                WriteEntry(archive, name, name);
+                WriteInstalledFile(target, name.Replace('/', Path.DirectorySeparatorChar), name);
+            }
+        }
+        var progress = new RecordingProgress();
+
+        var result = PortableApplicationUpdate.ExtractChanged(zip, stage, target, progress: progress);
+
+        Assert.Empty(result.Changed);
+        Assert.Equal(3, result.Unchanged.Count);
+        Assert.Empty(Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories));
+        Assert.Equal(
+            [new("comparing", 0, 3), new("comparing", 1, 3), new("comparing", 2, 3),
+             new("comparing", 3, 3), new("comparing", 3, 3)], progress.Reports);
     }
 
     [Fact]
@@ -89,9 +153,39 @@ public sealed class PortableApplicationUpdateTests
             WriteEntry(archive, "git/cmd/git.exe", "git");
             WriteEntry(archive, "runtime-bundle/SHA256SUMS.txt", "sums");
         }
-        var result = PortableApplicationUpdate.ExtractChanged(zip, Path.Combine(directory.Path, "stage"), null);
+        var progress = new RecordingProgress();
+        var result = PortableApplicationUpdate.ExtractChanged(zip, Path.Combine(directory.Path, "stage"), null, progress: progress);
         Assert.Equal(3, result.Changed.Count);
         Assert.Empty(result.Unchanged);
+        Assert.Equal(
+            [new("comparing", 0, 3), new("comparing", 1, 3), new("comparing", 2, 3),
+             new("comparing", 3, 3), new("comparing", 3, 3)], progress.Reports);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(4, false)]
+    [InlineData(4, true)]
+    public void ExtractChangedDoesNotSwallowProgressErrorsOrCancellation(int failingReport, bool cancel)
+    {
+        using var directory = new TemporaryDirectory();
+        var zip = Path.Combine(directory.Path, "update.zip");
+        using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+        {
+            WriteEntry(archive, "DanmuApi.App.exe", "exe");
+            WriteEntry(archive, "git/cmd/git.exe", "git");
+            WriteEntry(archive, "runtime-bundle/SHA256SUMS.txt", "sums");
+        }
+        Exception failure = cancel ? new OperationCanceledException("progress canceled") : new InvalidOperationException("progress failed");
+        var report = 0;
+        var progress = new RecordingProgress(_ => { if (report++ == failingReport) throw failure; });
+
+        var error = Assert.ThrowsAny<Exception>(() => PortableApplicationUpdate.ExtractChanged(
+            zip, Path.Combine(directory.Path, "stage"), null, progress: progress));
+
+        Assert.Same(failure, error);
+        Assert.Equal(failingReport + 1, progress.Reports.Count);
     }
 
     [Fact]

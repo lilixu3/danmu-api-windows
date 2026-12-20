@@ -34,6 +34,12 @@ public partial class App : Application
         {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var arguments = desktop.Args ?? [];
+            if (arguments.Length == 2 && arguments[0] == ApplicationUpdateWindowHost.Argument)
+            {
+                ApplicationUpdateWindowHost.Initialize(desktop, arguments[1]);
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
             var isAutostart = AutostartManager.IsAutostartLaunch(arguments);
             var requestedCommand = ParseInstanceCommand(arguments);
 
@@ -316,6 +322,8 @@ public partial class App : Application
             provider.GetRequiredService<IOutboundSettingsStore>(),
             provider.GetRequiredService<IRuntimeController>(),
             provider.GetRequiredService<IAppDiagnostics>()));
+        services.AddSingleton<IProxyNodeProbeService, ProxyNodeProbeService>();
+        services.AddSingleton<NetworkSettingsViewModel>();
         services.AddSingleton<OutboundDirectViewModel>();
         services.AddSingleton(provider => new RuntimePreparationService((forceRepair, progress, cancellationToken) => Task.Run(() =>
         {

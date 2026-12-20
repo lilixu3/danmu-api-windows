@@ -23,7 +23,7 @@
           <Border Background="{DynamicResource SurfaceMutedBrush}" CornerRadius="6" Padding="12,10">
             <StackPanel Spacing="5">
               <TextBlock Text="{Binding SourceSummary}" FontWeight="SemiBold" TextWrapping="Wrap" />
-              <TextBlock Text="来源可在主页面直接勾选。" Classes="caption" />
+              <TextBlock Text="在来源线路中选择增强直连；所有增强来源共享以下参数。" Classes="caption" />
             </StackPanel>
           </Border>
           <Grid ColumnDefinitions="*,*" ColumnSpacing="18">

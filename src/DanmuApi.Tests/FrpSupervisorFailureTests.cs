@@ -217,20 +217,25 @@ public sealed class FrpSupervisorFailureTests
     [SkippableFact]
     public async Task StartupMustNotPublishRunningBeforeItsFinalLivenessCheck()
     {
-        Skip.IfNot(OperatingSystem.IsWindows(), "仅 Windows Node fixture 测试");
-        var node = Environment.GetEnvironmentVariable("DANMU_TEST_NODE_EXE");
-        Skip.If(string.IsNullOrWhiteSpace(node) || !File.Exists(node), "需要真实 DANMU_TEST_NODE_EXE（跳过不算通过）");
+        Skip.IfNot(OperatingSystem.IsWindows(), "仅 Windows 临时进程测试");
         using var directory = new TemporaryDirectory();
-        // 唯一进程名保证启动预检不扫描任何用户进程；Node -c 仅校验脚本然后退出，不访问网络。
+        // 唯一进程名保证启动预检不扫描任何用户进程；复制系统自带的小型 PowerShell 可执行文件而不是
+        // 复制 80MB+ 的 node.exe：部分终端安全软件会拦截测试宿主反复启动改名后的 node.exe 副本。
+        // 脚本等信号文件才退出，保证管理接口探测时进程仍存活，并在探测返回 Running 前退出。
         var executable = Path.Combine(directory.Path, $"frp-liveness-{Guid.NewGuid():N}.exe");
-        File.Copy(node!, executable);
-        var script = Path.Combine(directory.Path, "config.js");
-        File.WriteAllText(script, "// exit after syntax check");
+        File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"), executable);
+        var signal = Path.Combine(directory.Path, "exit.signal");
+        var script = Path.Combine(directory.Path, "config.ps1");
+        File.WriteAllText(script, $"while (-not (Test-Path -LiteralPath '{signal.Replace("'", "''")}')) {{ Start-Sleep -Milliseconds 50 }}");
         var admin = new ControlledAdminClient { Status = [Proxy("running")] };
         var supervisor = new FrpSupervisor(admin, new OwnedChildTerminator(), pollInterval: TimeSpan.FromMilliseconds(20));
+        var probeCalled = false;
         admin.BeforeResponse = async () =>
         {
+            probeCalled = true;
             var process = ReadField<Process>(supervisor, "_process");
+            Assert.False(process.HasExited);
+            File.WriteAllText(signal, "exit");
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
         };
         var states = new List<FrpTunnelState>();
@@ -240,6 +245,7 @@ public sealed class FrpSupervisorFailureTests
         try
         {
             Assert.Equal(FrpTunnelState.Failed, (await supervisor.StartAsync(plan)).State);
+            Assert.True(probeCalled);
             Assert.DoesNotContain(FrpTunnelState.Running, states);
             await supervisor.DisposeAsync();
         }

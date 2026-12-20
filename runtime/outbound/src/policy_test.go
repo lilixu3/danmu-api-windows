@@ -131,3 +131,16 @@ func TestOrdinaryH2KeepsTLS12WhileECHAndQUICRequireTLS13(t *testing.T) {
 		t.Fatal("ECH allowed TLS 1.2")
 	}
 }
+
+func TestDoubanPolicyUsesPerHostDNSAndVerifiedOrdinaryTLS(t *testing.T) {
+	for _, host := range []string{"m.douban.com", "api.douban.com"} {
+		policy := targetPolicies[host]
+		if policy.source != "douban" || policy.requireECH || policy.sharedECH {
+			t.Fatalf("unexpected Douban policy: %+v", policy)
+		}
+		config := tlsFor(host, targetRecords{}, "h2")
+		if config.ServerName != host || config.InsecureSkipVerify || len(config.EncryptedClientHelloConfigList) != 0 {
+			t.Fatalf("invalid Douban TLS: %+v", config)
+		}
+	}
+}

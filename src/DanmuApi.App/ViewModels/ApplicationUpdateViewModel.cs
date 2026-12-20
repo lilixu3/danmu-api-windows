@@ -281,8 +281,8 @@ public sealed partial class ApplicationUpdateViewModel : ViewModelBase, IDisposa
     }
     [RelayCommand] private void Cancel()
     {
-        if (_operation is not null) _operation.Cancel();
-        else if (IsBusy && _downloadDirectory is not null)
+        _operation?.Cancel();
+        if (IsBusy && CanInstall && _downloadDirectory is not null)
         {
             File.WriteAllText(Path.Combine(_downloadDirectory, "cancel"), "cancel");
             Status = "已请求取消更新准备，正在等待助手退出。";
@@ -313,15 +313,28 @@ public sealed partial class ApplicationUpdateViewModel : ViewModelBase, IDisposa
             Directory.CreateDirectory(directory);
             await File.WriteAllBytesAsync(Path.Combine(directory,"update-manifest.json"), _update.ManifestBytes, _operation.Token);
             await File.WriteAllBytesAsync(Path.Combine(directory,"update-manifest.json.sig"), _update.SignatureBytes, _operation.Token);
-            var progress = new Progress<ApplicationUpdateProgress>(value =>
+            using var timing = new ApplicationUpdateTiming(directory, "download-timing.log");
+            timing.Stage("download-and-hash");
+            var meter = new UpdateDownloadMeter(_clock);
+            var asset = _update.Manifest.Assets.Single(item => item.Name == _assetName);
+            using var progress = new LatestUiProgress<ApplicationUpdateProgress>(meter.Observe, tick: () =>
             {
                 if (!IsDownloading) return;
-                ProgressPercent = 100d * value.BytesReceived / value.TotalBytes;
-                Status = $"正在下载 {value.BytesReceived/1048576d:0.0} / {value.TotalBytes/1048576d:0.0} MB";
+                ProgressPercent = meter.Percent;
+                Status = meter.Text();
             });
+            progress.Report(new(0, asset.Size));
             var file = await _remote.DownloadAsync(_update, _assetName, Path.Combine(directory,_assetName), progress, _operation.Token);
-            if (_update.Manifest.Assets.Single(item => item.Name == _assetName).Kind == "installer") AppUpdateTrust.VerifyExecutable(file);
-            _downloadDirectory = directory; CanInstall = true; Status = "下载和签名清单校验完成，可以更新并重启。";
+            progress.Flush();
+            progress.Dispose();
+            IsDownloading = false;
+            if (asset.Kind == "installer")
+            {
+                timing.Stage("installer-trust");
+                await WithElapsedStatusAsync(() => "正在验证安装器签名", () => Task.Run(() => AppUpdateTrust.VerifyExecutable(file), _operation.Token));
+                _operation.Token.ThrowIfCancellationRequested();
+            }
+            _downloadDirectory = directory; CanInstall = true; Status = "下载和签名清单校验完成，可以退出并打开更新窗口。";
         }
         catch (Exception error) { Status = Describe(error,"下载"); _diagnostics.Record(Status); await _dialogs.ShowMessageAsync("软件下载失败", Status, true); }
         finally { IsDownloading = false; IsBusy = false; _operation.Dispose(); _operation = null; }
@@ -331,31 +344,43 @@ public sealed partial class ApplicationUpdateViewModel : ViewModelBase, IDisposa
     {
         if (!CanInstall || IsBusy || _downloadDirectory is null || _assetName is null || _update is null) return;
         if (UpdateBlockedReason?.Invoke() is { } reason) { await _dialogs.ShowMessageAsync("暂不能更新", reason, true); return; }
-        if (!await _dialogs.ConfirmAsync("更新并重启", "将停止当前弹幕服务并退出应用，安装完成后重新打开。请先结束正在进行的下载和核心操作。", "更新并重启")) return;
+        if (!await _dialogs.ConfirmAsync("退出并打开更新窗口", "将停止当前弹幕服务与内网穿透并退出应用，随后打开更新窗口，由你确认安装并查看进度。使用旧安装器时会保留兼容更新流程。请先结束下载和核心操作。", "退出并继续")) return;
         IsBusy = true;
+        _operation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var directory = _downloadDirectory;
         try
         {
+            using var timing = new ApplicationUpdateTiming(directory, "preparation-timing.log");
             using var parent = Process.GetCurrentProcess();
             var executable = Environment.ProcessPath ?? throw new IOException("无法定位应用程序");
             var kind = ApplicationUpdateHelper.IsInstalled(executable) ? "installer" : "portable";
             var job = new ApplicationUpdateJob(parent.Id, parent.StartTime.ToUniversalTime().Ticks, Path.GetDirectoryName(executable)!, _assetName, kind, AvailableVersion, IsServiceRunningBeforeUpdate?.Invoke() == true);
             File.WriteAllText(Path.Combine(directory,"job.json"), JsonSerializer.Serialize(job));
             var helper = Path.Combine(directory,"DanmuApi.Updater.exe");
-            File.Copy(executable, helper, overwrite: false);
+            timing.Stage("copy-and-verify-helper");
+            var copyPhase = "正在复制并校验更新助手";
+            using (var progress = new LatestUiProgress<string>(value => copyPhase = value, value => value))
+                await WithElapsedStatusAsync(() => copyPhase, () => ApplicationUpdateHelperPayload.CopyAsync(executable, directory, progress, _operation.Token));
+            if (File.Exists(Path.Combine(directory, "cancel"))) throw new OperationCanceledException("更新准备已取消");
+            _lifetime.Token.ThrowIfCancellationRequested();
+            timing.Stage("wait-helper-ready");
             var start = new ProcessStartInfo(helper) { UseShellExecute = false, WorkingDirectory = directory };
-            start.ArgumentList.Add("--apply-app-update"); start.ArgumentList.Add(directory);
+            start.ArgumentList.Add(ApplicationUpdateWindowHost.Argument); start.ArgumentList.Add(directory);
             using var process = Process.Start(start) ?? throw new IOException("更新助手未启动");
-            Status = "正在准备更新；安装版请确认 Windows 权限提示…";
             var watch = Stopwatch.StartNew();
             while (!File.Exists(Path.Combine(directory,"helper.ready")))
             {
+                Status = (File.Exists(Path.Combine(directory, "cancel")) ? "已请求取消，正在等待更新助手退出" :
+                    kind == "installer" ? "更新助手正在校验安装包；如有 Windows 权限提示请确认" : "更新助手正在校验、比较并暂存变化文件")
+                    + $" · 已用 {UpdateProgressText.Duration(watch.Elapsed)}";
                 if (process.HasExited) throw new IOException(File.Exists(Path.Combine(directory,"error.txt")) ? File.ReadAllText(Path.Combine(directory,"error.txt")) : $"更新助手退出：{process.ExitCode}");
                 if (watch.Elapsed > TimeSpan.FromMinutes(3)) throw new TimeoutException("更新助手准备超时");
                 await Task.Delay(150);
             }
             if (File.Exists(Path.Combine(directory,"cancel"))) throw new OperationCanceledException("更新准备已取消");
             if (UpdateBlockedReason?.Invoke() is { } blocked) throw new IOException(blocked);
+            timing.Stage("stop-services-and-exit");
+            Status = "更新助手已就绪，正在停止服务并退出应用…";
             if (ExitForUpdate is null || !await ExitForUpdate()) throw new IOException("停止服务或退出未成功，更新已取消");
         }
         catch (Exception error)
@@ -364,7 +389,18 @@ public sealed partial class ApplicationUpdateViewModel : ViewModelBase, IDisposa
             CanInstall = false; Status = "更新未完成：" + error.Message;
             _diagnostics.Record(Status); await _dialogs.ShowMessageAsync("软件更新失败", Status, true);
         }
-        finally { IsBusy = false; }
+        finally { IsBusy = false; _operation.Dispose(); _operation = null; }
+    }
+
+    private async Task WithElapsedStatusAsync(Func<string> phase, Func<Task> operation)
+    {
+        var started = Stopwatch.StartNew();
+        void Refresh() => Status = $"{phase()} · 已用 {UpdateProgressText.Duration(started.Elapsed)}";
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        timer.Tick += (_, _) => Refresh();
+        Refresh(); timer.Start();
+        try { await operation(); }
+        finally { timer.Stop(); }
     }
 
     private static string Describe(Exception error, string operation) => error switch

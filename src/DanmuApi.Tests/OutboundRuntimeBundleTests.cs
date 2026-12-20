@@ -16,7 +16,7 @@ public sealed class OutboundRuntimeBundleTests
     [
         "main.js", "android-server.js", "favorite-scheduler-host.js", "runtime-polyfills.js", "startup-failure.js",
         "worker-proxy.js", "package.json", "package-lock.json", "runtime_asset_layout.txt",
-        "app-outbound-bridge.js", "app-outbound-runtime.js", "app-outbound-diagnostics.js", "app-outbound-errors.js"
+        "app-outbound-bridge.js", "app-outbound-runtime.js", "app-outbound-diagnostics.js", "app-outbound-errors.js", "app-proxy-routing.js"
     ];
     private static readonly string[] HelperFiles =
     [
@@ -43,6 +43,7 @@ public sealed class OutboundRuntimeBundleTests
     [InlineData("app-outbound-runtime.js")]
     [InlineData("app-outbound-diagnostics.js")]
     [InlineData("app-outbound-errors.js")]
+    [InlineData("app-proxy-routing.js")]
     public void PartialOutboundHostCannotClaimFeatureAvailability(string file)
     {
         using var fixture = new Fixture();
@@ -177,6 +178,7 @@ public sealed class OutboundRuntimeBundleTests
     [InlineData("nodejs-project/app-outbound-runtime.js")]
     [InlineData("nodejs-project/app-outbound-diagnostics.js")]
     [InlineData("nodejs-project/app-outbound-errors.js")]
+    [InlineData("nodejs-project/app-proxy-routing.js")]
     [InlineData("nodejs-project/outbound/danmu-outbound.exe")]
     [InlineData("nodejs-project/outbound/outbound-build.json")]
     [InlineData("nodejs-project/outbound/OUTBOUND-SHA256SUMS.txt")]
@@ -199,6 +201,7 @@ public sealed class OutboundRuntimeBundleTests
     [InlineData("nodejs-project/app-outbound-runtime.js")]
     [InlineData("nodejs-project/app-outbound-diagnostics.js")]
     [InlineData("nodejs-project/app-outbound-errors.js")]
+    [InlineData("nodejs-project/app-proxy-routing.js")]
     [InlineData("nodejs-project/outbound/danmu-outbound.exe")]
     [InlineData("nodejs-project/outbound/outbound-build.json")]
     [InlineData("nodejs-project/outbound/OUTBOUND-LICENSE.txt")]
@@ -248,6 +251,92 @@ public sealed class OutboundRuntimeBundleTests
         File.WriteAllText(path, JsonSerializer.Serialize(state with { Files = files }));
         Assert.Throws<IOException>(() => fixture.Prepare());
         Assert.False(Directory.Exists(fixture.Paths.RuntimeDirectory));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreNetworkOutboundStateUpgradesWithoutLosingUserData(bool repair)
+    {
+        using var fixture = new Fixture();
+        fixture.Prepare();
+        var before = SavePreNetworkState(fixture);
+        var config = fixture.Target("nodejs-project/config/outbound/settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(config)!);
+        File.WriteAllText(config, "keep outbound settings");
+        var core = fixture.Target("nodejs-project/danmu_api_stable/worker.js");
+        Directory.CreateDirectory(Path.GetDirectoryName(core)!);
+        File.WriteAllText(core, "keep core");
+        var ready = BundledRuntimePreparer.CheckReadiness(fixture.Bundle, fixture.Paths);
+        Assert.Equal(BundledRuntimeReadinessStatus.NeedsPreparation, ready.Status);
+        var result = BundledRuntimePreparer.PrepareForStartup(fixture.Bundle, fixture.Paths, () => true, forceRepair: repair);
+        Assert.True(result.Changed);
+        Assert.Equal(File.ReadAllBytes(fixture.Source("nodejs-project/app-proxy-routing.js")), File.ReadAllBytes(fixture.Target("nodejs-project/app-proxy-routing.js")));
+        Assert.Equal("keep outbound settings", File.ReadAllText(config));
+        Assert.Equal("keep core", File.ReadAllText(core));
+        Assert.NotEqual(before, File.ReadAllText(fixture.Target(".bundled-runtime.json")));
+        Assert.Equal(BundledRuntimeReadinessStatus.Ready, BundledRuntimePreparer.CheckReadiness(fixture.Bundle, fixture.Paths).Status);
+        Assert.False(fixture.Prepare().Changed);
+    }
+
+    [Fact]
+    public void PreNetworkOutboundUpgradeRollbackRestoresHistoricalStateAndCanResume()
+    {
+        using var fixture = new Fixture();
+        fixture.Prepare();
+        var before = SavePreNetworkState(fixture);
+        Assert.Throws<InvalidOperationException>(() => fixture.Prepare(progress: p =>
+        {
+            if (p.Phase == "Replacing" && p.Completed == 1) throw new InvalidOperationException("injected historical upgrade failure");
+        }));
+        Assert.Equal(before, File.ReadAllText(fixture.Target(".bundled-runtime.json")));
+        Assert.False(File.Exists(fixture.Target("nodejs-project/app-proxy-routing.js")));
+        Assert.False(Directory.Exists(fixture.Target(".bundled-runtime-transaction")));
+        Assert.True(fixture.Prepare().Changed);
+    }
+
+    [Theory]
+    [InlineData("missingHost")]
+    [InlineData("badVersion")]
+    [InlineData("badPayload")]
+    [InlineData("foreignPath")]
+    public void PreNetworkStateDoesNotBypassExistingTrustChecks(string defect)
+    {
+        using var fixture = new Fixture();
+        fixture.Prepare();
+        SavePreNetworkState(fixture);
+        var marker = fixture.Target(".bundled-runtime.json");
+        var state = JsonSerializer.Deserialize<BundledRuntimePreparer.State>(File.ReadAllText(marker))!;
+        if (defect == "missingHost") state.Files.RemoveAll(e => e.Path == "nodejs-project/app-outbound-bridge.js");
+        if (defect == "foreignPath") state.Files.Add(new("nodejs-project/config/settings.json", new string('A', 64), 0, 1, 1));
+        if (defect is "missingHost" or "foreignPath")
+            state = state with { Version = Digest(Encoding.UTF8.GetBytes(string.Join('\n', state.Files.OrderBy(e => e.Path, StringComparer.Ordinal).Select(e => e.Hash + "  " + e.Path)))).ToUpperInvariant() };
+        if (defect == "badVersion") state = state with { Version = new string('A', 64) };
+        if (defect == "badPayload") File.WriteAllText(fixture.Target("nodejs-project/main.js"), "corrupt payload");
+        File.WriteAllText(marker, JsonSerializer.Serialize(state));
+        var before = File.ReadAllText(marker);
+        Assert.Throws<IOException>(() => fixture.Prepare());
+        Assert.Equal(before, File.ReadAllText(marker));
+        Assert.False(File.Exists(fixture.Target("nodejs-project/app-proxy-routing.js")));
+    }
+
+    private static string SavePreNetworkState(Fixture fixture)
+    {
+        var marker = fixture.Target(".bundled-runtime.json");
+        var state = JsonSerializer.Deserialize<BundledRuntimePreparer.State>(File.ReadAllText(marker))!;
+        var files = state.Files.Where(e => e.Path != "nodejs-project/app-proxy-routing.js").ToList();
+        var version = Digest(Encoding.UTF8.GetBytes(string.Join('\n', files.OrderBy(e => e.Path, StringComparer.Ordinal).Select(e => e.Hash + "  " + e.Path)))).ToUpperInvariant();
+        var historical = JsonSerializer.Serialize(state with { Version = version, Files = files });
+        File.WriteAllText(marker, historical);
+        File.Delete(fixture.Target("nodejs-project/app-proxy-routing.js"));
+        var receiptPath = fixture.Target(".bundled-runtime-receipt.json");
+        var receipt = JsonSerializer.Deserialize<BundledRuntimePreparer.StartupReceipt>(File.ReadAllText(receiptPath))!;
+        File.WriteAllText(receiptPath, JsonSerializer.Serialize(receipt with
+        {
+            Version = version,
+            Files = receipt.Files.Where(e => e.Path != "nodejs-project/app-proxy-routing.js").ToList()
+        }));
+        return historical;
     }
 
     [Fact]
@@ -323,7 +412,7 @@ public sealed class OutboundRuntimeBundleTests
         Assert.True(File.Exists(Path.Combine(destination, "nodejs-project", "outbound", "danmu-outbound.exe")));
         var identity = JsonSerializer.Deserialize<BundledRuntimePreparer.State>(File.ReadAllText(Path.Combine(destination, "runtime-build.json")))!;
         Assert.Equal(arch, identity.Arch);
-        Assert.InRange(identity.Files.Count, 22, 56);
+        Assert.InRange(identity.Files.Count, 22, 64);
         Assert.All(identity.Files.Where(e => e.Path.Contains("app-outbound-", StringComparison.Ordinal) ||
             e.Path.EndsWith("danmu-outbound.exe", StringComparison.Ordinal) || e.Path.EndsWith("outbound-build.json", StringComparison.Ordinal) ||
             e.Path.EndsWith("OUTBOUND-SHA256SUMS.txt", StringComparison.Ordinal)), e => Assert.Equal("hash", e.Mode));

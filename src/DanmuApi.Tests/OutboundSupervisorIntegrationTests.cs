@@ -257,6 +257,7 @@ public sealed class OutboundSupervisorIntegrationTests(ITestOutputHelper output)
             File.Copy(node, Node);
             foreach (var file in Directory.EnumerateFiles(hostSource, "app-outbound-*.js"))
                 File.Copy(file, Path.Combine(Paths.NodeProjectDirectory, Path.GetFileName(file)));
+            File.Copy(Path.Combine(hostSource, "app-proxy-routing.js"), Path.Combine(Paths.NodeProjectDirectory, "app-proxy-routing.js"));
             Directory.CreateDirectory(Path.Combine(Paths.NodeProjectDirectory, "outbound"));
             File.Copy(helper, Path.Combine(Paths.NodeProjectDirectory, "outbound", "danmu-outbound.exe"));
             Directory.CreateDirectory(Path.Combine(Paths.NodeProjectDirectory, "danmu_api_stable"));

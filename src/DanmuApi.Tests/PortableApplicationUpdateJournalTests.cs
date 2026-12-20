@@ -5,6 +5,16 @@ namespace DanmuApi.Tests;
 
 public sealed class PortableApplicationUpdateJournalTests
 {
+    private sealed class RecordingProgress(Action<PortableUpdateProgress>? observe = null) : IProgress<PortableUpdateProgress>
+    {
+        public List<PortableUpdateProgress> Reports { get; } = [];
+        public void Report(PortableUpdateProgress value)
+        {
+            Reports.Add(value);
+            observe?.Invoke(value);
+        }
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly TemporaryDirectory directory = new();
@@ -72,11 +82,40 @@ public sealed class PortableApplicationUpdateJournalTests
     public void OrdinaryExceptionAutomaticallyRestoresAndStillFails(string boundary)
     {
         using var fixture = new Fixture();
+        var progress = new RecordingProgress();
         var error = Assert.Throws<IOException>(() => PortableApplicationUpdate.Replace(fixture.Target, fixture.Stage, fixture.Backup, fixture.Files,
-            step => { if (step == boundary) throw new IOException("injected IO failure"); }));
+            step => { if (step == boundary) throw new IOException("injected IO failure"); }, PortableApplicationUpdate.JournalBatchSize, progress: progress));
         Assert.Contains("原版本已自动恢复", error.Message);
         Assert.Equal("injected IO failure", error.InnerException!.Message);
+        Assert.DoesNotContain(progress.Reports, value => value.Phase == "replacing" && value.Completed == value.Total);
         fixture.AssertRestored();
+        PortableApplicationUpdate.Recover(fixture.Target, fixture.Backup);
+        fixture.AssertRestored();
+    }
+
+    [Theory]
+    [InlineData("backing-up", 0, false)]
+    [InlineData("backing-up", 3, false)]
+    [InlineData("replacing", 0, true)]
+    [InlineData("replacing", 3, false)]
+    [InlineData("replacing", 3, true)]
+    public void ProgressCallbackFailureAutomaticallyRestoresAndStillFails(string phase, int completed, bool cancel)
+    {
+        using var fixture = new Fixture();
+        Exception failure = cancel ? new OperationCanceledException("progress canceled") : new InvalidOperationException("progress failed");
+        var progress = new RecordingProgress(value =>
+        {
+            if (value.Phase == phase && value.Completed == completed) throw failure;
+        });
+
+        var error = Assert.Throws<IOException>(() => PortableApplicationUpdate.Replace(
+            fixture.Target, fixture.Stage, fixture.Backup, fixture.Files, progress: progress));
+
+        Assert.Contains("原版本已自动恢复", error.Message);
+        Assert.Same(failure, error.InnerException);
+        Assert.Equal(new PortableUpdateProgress(phase, completed, fixture.Files.Length), progress.Reports[^1]);
+        fixture.AssertRestored();
+        PortableApplicationUpdate.Recover(fixture.Target, fixture.Backup);
         PortableApplicationUpdate.Recover(fixture.Target, fixture.Backup);
         fixture.AssertRestored();
     }
@@ -94,6 +133,50 @@ public sealed class PortableApplicationUpdateJournalTests
         PortableApplicationUpdate.Recover(fixture.Target, fixture.Backup);
         PortableApplicationUpdate.Recover(fixture.Target, fixture.Backup);
         fixture.AssertRestored();
+    }
+
+    [Fact]
+    public void RestoredExecutableAloneCannotAuthorizeReopeningTheOriginalApp()
+    {
+        using var fixture = new Fixture();
+        // Recover in reverse order: restore EXE first, then interrupt before restoring the other files.
+        PortableApplicationUpdate.Replace(fixture.Target, fixture.Stage, fixture.Backup, fixture.Files.Reverse().ToArray());
+        Assert.False(PortableApplicationUpdate.IsRestored(fixture.Target, fixture.Backup));
+        Assert.Throws<IOException>(() => PortableApplicationUpdate.Recover(fixture.Target, fixture.Backup,
+            step => { if (step == "file-restored:DanmuApi.App.exe") throw new IOException("recovery interrupted"); }));
+        Assert.Equal("old-exe", File.ReadAllText(Path.Combine(fixture.Target, "DanmuApi.App.exe")));
+        Assert.True(File.Exists(Path.Combine(fixture.Target, "libSkiaSharp.dll")));
+        Assert.False(PortableApplicationUpdate.IsRestored(fixture.Target, fixture.Backup));
+        var job = new DanmuApi.App.Services.ApplicationUpdateJob(123, 456, fixture.Target, "update.zip", "portable", "0.5.37");
+        Assert.False(DanmuApi.App.Services.ApplicationUpdateHelper.PortableOriginalFilesAreAvailable(job, fixture.Backup));
+
+        PortableApplicationUpdate.Recover(fixture.Target, fixture.Backup);
+        fixture.AssertRestored();
+        Assert.True(PortableApplicationUpdate.IsRestored(fixture.Target, fixture.Backup));
+        Assert.True(DanmuApi.App.Services.ApplicationUpdateHelper.PortableOriginalFilesAreAvailable(job, fixture.Backup));
+    }
+
+    [Fact]
+    public void ConfirmedNewVersionIsNeverReportedAsRestoredOriginal()
+    {
+        using var fixture = new Fixture();
+        PortableApplicationUpdate.Replace(fixture.Target, fixture.Stage, fixture.Backup, fixture.Files);
+        PortableApplicationUpdate.MarkStartupConfirmed(fixture.Target, fixture.Backup);
+        Assert.False(PortableApplicationUpdate.IsRestored(fixture.Target, fixture.Backup));
+        PortableApplicationUpdate.Recover(fixture.Target, fixture.Backup);
+        Assert.False(PortableApplicationUpdate.IsRestored(fixture.Target, fixture.Backup));
+        Assert.Null(PortableApplicationUpdate.CleanupConfirmed(fixture.Target, fixture.Backup, fixture.Stage));
+        Assert.False(PortableApplicationUpdate.IsRestored(fixture.Target, fixture.Backup));
+    }
+
+    [Fact]
+    public void RestorationCheckKeepsCorruptAndWrongTargetJournalsAsExplicitFailures()
+    {
+        using var fixture = new Fixture();
+        PortableApplicationUpdate.Replace(fixture.Target, fixture.Stage, fixture.Backup, fixture.Files);
+        Assert.Throws<IOException>(() => PortableApplicationUpdate.IsRestored(fixture.Stage, fixture.Backup));
+        File.WriteAllText(PortableApplicationUpdate.JournalPath(fixture.Backup), "{incomplete write");
+        Assert.Throws<IOException>(() => PortableApplicationUpdate.IsRestored(fixture.Target, fixture.Backup));
     }
 
     [Fact]
@@ -214,7 +297,25 @@ public sealed class PortableApplicationUpdateJournalTests
             File.WriteAllText(staged, "new-" + i);
         }
         var saves = 0;
-        PortableApplicationUpdate.Replace(target, stage, backup, files, step => { if (step == "journal-saved") saves++; }, batchSize);
+        var progress = new RecordingProgress(value =>
+        {
+            // 只在测试回调里读已提交日志，证明报告对应落盘状态而非尚未提交的内存计数。
+            var journal = JsonNode.Parse(File.ReadAllText(PortableApplicationUpdate.JournalPath(backup)))!;
+            var entries = journal["Files"]!.AsArray();
+            Assert.Equal(count, value.Total);
+            Assert.All(entries.Take(value.Completed), entry => Assert.Equal(
+                value.Phase == "backing-up" ? "BackedUp" : "Installed", entry!["State"]!.GetValue<string>()));
+            if (value.Phase == "replacing" && value.Completed == value.Total)
+            {
+                Assert.Equal("FilesCommitted", journal["State"]!.GetValue<string>());
+                Assert.Equal(files, File.ReadAllLines(Path.Combine(backup, "replaced-files.txt")));
+                Assert.Empty(File.ReadAllLines(Path.Combine(backup, "original-files.txt")));
+            }
+        });
+        PortableApplicationUpdate.Replace(target, stage, backup, files, step => { if (step == "journal-saved") saves++; }, batchSize, progress: progress);
+        Assert.Equal(
+            [new("backing-up", 0, count), new("backing-up", 200, count), new("backing-up", 400, count), new("backing-up", 600, count),
+             new("replacing", 0, count), new("replacing", 200, count), new("replacing", 400, count), new("replacing", 600, count)], progress.Reports);
         // 备份批次 + 替换意图批次 + 安装批次，另加 Preparing / Replacing / FilesCommitted 三次状态提交。
         Assert.Equal(3 * ((count + batchSize - 1) / batchSize) + 3, saves);
         Assert.True(saves < count / 10, $"事务日志提交次数 {saves} 未明显低于文件数 {count}");

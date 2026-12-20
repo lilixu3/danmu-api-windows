@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:DanmuApi.App.ViewModels"
+             xmlns:views="using:DanmuApi.App.Views"
              xmlns:controls="using:DanmuApi.App.Controls"
              x:Class="DanmuApi.App.Views.OutboundDirectView"
              x:DataType="vm:OutboundDirectViewModel">
@@ -59,6 +60,12 @@
   </UserControl.Styles>
 
   <StackPanel Spacing="20">
+    <ContentControl Content="{Binding Network}" IsVisible="{Binding HasNetworkSettings}" IsEnabled="{Binding CanUseNetworkPage}">
+      <ContentControl.DataTemplates><DataTemplate DataType="vm:NetworkSettingsViewModel"><views:NetworkSettingsView /></DataTemplate></ContentControl.DataTemplates>
+    </ContentControl>
+    <Expander x:Name="EnhancedAdvanced" Header="{Binding AdvancedSectionTitle}" IsExpanded="{Binding !HasNetworkSettings}" HorizontalAlignment="Stretch">
+    <StackPanel Spacing="16" Margin="0,12,0,0">
+    <TextBlock Text="来源线路中选择增强直连即可启用，无需单独开关。以下参数由所有增强来源共享。" IsVisible="{Binding HasNetworkSettings}" Classes="outbound-caption" />
     <Border x:Name="StatusPanel" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource HairlineBrush}"
             BorderThickness="1" CornerRadius="10" Padding="20,18">
       <StackPanel Spacing="15">
@@ -67,12 +74,12 @@
             <StackPanel Orientation="Horizontal" Spacing="7">
               <Border Width="7" Height="7" CornerRadius="4" Classes="outbound-indicator"
                       Classes.ready="{Binding IsEngineReady}" Classes.failed="{Binding IsEngineFailed}" VerticalAlignment="Center" />
-              <TextBlock Text="连接引擎" Classes="outbound-caption" />
+              <TextBlock Text="增强直连引擎" Classes="outbound-caption" />
             </StackPanel>
             <TextBlock x:Name="EngineStatus" Text="{Binding StatusText}" Classes="outbound-status"
                        Classes.ready="{Binding IsEngineReady}" Classes.failed="{Binding IsEngineFailed}" />
           </StackPanel>
-          <controls:SavedStateToggleSwitch x:Name="EnabledToggle" Grid.Column="1" IsChecked="{Binding Enabled, Mode=OneWay}"
+          <controls:SavedStateToggleSwitch x:Name="EnabledToggle" IsVisible="{Binding !HasNetworkSettings}" Grid.Column="1" IsChecked="{Binding Enabled, Mode=OneWay}"
                         Command="{Binding ToggleEnabledCommand}" IsEnabled="{Binding CanToggleEnabled}"
                         OnContent="开启" OffContent="关闭" VerticalAlignment="Center"
                         AutomationProperties.Name="启用增强直连" />
@@ -97,12 +104,12 @@
       </StackPanel>
     </Border>
 
-    <StackPanel Spacing="10">
+    <StackPanel Spacing="10" IsVisible="{Binding !HasNetworkSettings}">
       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
         <TextBlock Text="增强哪些来源" Classes="outbound-heading" />
         <TextBlock Text="{Binding SourceSelectionText}" Classes="outbound-caption" VerticalAlignment="Center" />
       </Grid>
-      <Grid x:Name="QuickSources" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="10"
+      <Grid x:Name="QuickSources" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="10"
             IsEnabled="{Binding CanToggleSource}">
         <Border Classes="outbound-source" Classes.selected="{Binding SavedBahamutSelected}">
           <controls:SavedStateCheckBox x:Name="QuickBahamut" Classes="outbound-source-choice" IsChecked="{Binding SavedBahamutSelected, Mode=OneWay}"
@@ -139,6 +146,10 @@
               <TextBlock Text="动画与弹幕接口" Classes="outbound-caption" />
             </StackPanel>
           </controls:SavedStateCheckBox>
+        </Border>
+        <Border Grid.Row="2" Classes="outbound-source" Classes.selected="{Binding SavedDoubanSelected}">
+          <controls:SavedStateCheckBox x:Name="QuickDouban" Classes="outbound-source-choice" IsChecked="{Binding SavedDoubanSelected, Mode=OneWay}"
+                    Command="{Binding ToggleSourceCommand}" CommandParameter="douban" Content="豆瓣" AutomationProperties.Name="增强豆瓣直连" />
         </Border>
       </Grid>
       <TextBlock Text="勾选即保存，只控制增强连接，不改变核心的来源顺序。" Classes="outbound-caption" />
@@ -195,5 +206,7 @@
         <SelectableTextBlock Text="{Binding StatusReason}" TextWrapping="Wrap" FontSize="12" />
       </StackPanel>
     </StackPanel>
+    </StackPanel>
+    </Expander>
   </StackPanel>
 </UserControl>

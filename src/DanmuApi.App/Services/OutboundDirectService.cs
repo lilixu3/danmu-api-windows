@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -48,7 +48,7 @@ public sealed record OutboundDiagnosticRun
     {
         if (settings is not null) OutboundSettings.Validate(settings);
         Status = status;
-        Settings = settings is null ? null : settings with { Sources = Array.AsReadOnly(settings.Sources.ToArray()) };
+        Settings = settings is null ? null : OutboundSettings.Freeze(settings);
         Rows = Array.AsReadOnly(rows.ToArray());
         if (status == OutboundDiagnosticRunStatus.Completed && (Settings is null || Rows.Count == 0 || completedAt is null))
             throw new ArgumentException("完整测速必须包含已验证配置、实际域名结果和完成时间。");
@@ -114,6 +114,8 @@ public sealed class OutboundDirectService : IOutboundDirectService, IDisposable
         new("animeko", "danmaku-cn.myani.org", false, "/v2/subjects/400602"),
         new("animeko", "s1.animeko.openani.org", false, "/v2/subjects/400602"),
         new("animeko", "api.bangumi.vip", true, "/v0/episodes?subject_id=400602&limit=1"),
+        new("douban", "m.douban.com", false, "/"),
+        new("douban", "api.douban.com", false, "/"),
     ];
     private readonly IOutboundSettingsStore _store;
     private readonly IRuntimeController _runtime;
@@ -194,7 +196,7 @@ public sealed class OutboundDirectService : IOutboundDirectService, IDisposable
             entered = true;
             linked.Token.ThrowIfCancellationRequested();
             OutboundSettings.Validate(settings);
-            var expected = settings with { Sources = Array.AsReadOnly(settings.Sources.ToArray()) };
+            var expected = OutboundSettings.Freeze(settings);
             _store.Write(expected);
             written = true;
             var actual = _store.Read();
@@ -266,7 +268,7 @@ public sealed class OutboundDirectService : IOutboundDirectService, IDisposable
             // Running is the first gate; stale files can never make a stopped service appear ready.
             var candidate = _store.Read();
             OutboundSettings.Validate(candidate);
-            settings = candidate with { Sources = Array.AsReadOnly(candidate.Sources.ToArray()) };
+            settings = OutboundSettings.Freeze(candidate);
             if (expectedSettings is not null && !OutboundSettings.Equivalent(settings, expectedSettings))
                 throw new VerificationException("config", "测速期间增强配置已改变，本次结果不属于同一配置。");
             if (runtime.State != DesktopRuntimeState.Running)
@@ -706,19 +708,31 @@ public sealed class OutboundDirectService : IOutboundDirectService, IDisposable
         return (int)value;
     }
 
-    private static NodeStatus ParseStatus(JsonElement document)
+    private NodeStatus ParseStatus(JsonElement document)
     {
         var root = Object(document, "Node 增强状态");
-        RejectUnknownFields(root, "schemaVersion", "status", "reason", "nodePid", "helperPid", "runtimeIdentity", "heartbeatUnixMs", "config");
-        if (Integer(root, "schemaVersion") != 1) throw new VerificationException("protocol", "Node 增强状态 schemaVersion 不受支持。");
+        RejectUnknownFields(root, "schemaVersion", "status", "reason", "nodePid", "helperPid", "runtimeIdentity", "heartbeatUnixMs", "config", "configHash");
+        if (Integer(root, "schemaVersion") is not (1 or 2)) throw new VerificationException("protocol", "Node 增强状态 schemaVersion 不受支持。");
         var state = Text(root, "status");
         if (state is not ("off" or "starting" or "ready" or "failed")) throw new VerificationException("status", "Node 增强状态未知。");
         if (!root.TryGetProperty("helperPid", out var helper)) throw new VerificationException("document", "helperPid 缺失。");
         int? helperPid = helper.ValueKind == JsonValueKind.Null ? null : Pid(root, "helperPid");
         var identity = Text(root, "runtimeIdentity");
         if (string.IsNullOrWhiteSpace(identity)) throw new VerificationException("identity", "Node 增强状态缺少运行身份。");
+        var config = OutboundSettings.Parse(Field(root, "config", JsonValueKind.Object));
+        if (Integer(root, "schemaVersion") == 2)
+        {
+            var hash = Text(root, "configHash");
+            var bytes = File.ReadAllBytes(_store.SettingsPath);
+            var actualHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+            if (hash != actualHash) throw new VerificationException("config", "Network configuration has not been applied.");
+            using var saved = JsonDocument.Parse(bytes);
+            var full = OutboundSettings.Parse(saved.RootElement);
+            if (full.SchemaVersion != 2 || !OutboundSettings.Equivalent(full with { SchemaVersion = 1, Proxy = null }, config)) throw new VerificationException("config", "Network configuration summary mismatch.");
+            config = full;
+        }
         return new(state, Text(root, "reason"), Pid(root, "nodePid"), helperPid, identity,
-            Integer(root, "heartbeatUnixMs"), OutboundSettings.Parse(Field(root, "config", JsonValueKind.Object)));
+            Integer(root, "heartbeatUnixMs"), config);
     }
 
     private static Session ParseSession(JsonElement document)
@@ -840,7 +854,7 @@ public sealed class OutboundDirectService : IOutboundDirectService, IDisposable
             snapshot = snapshot with
             {
                 RuntimeEpoch = _runtimeEpoch,
-                Settings = snapshot.Settings is null ? null : snapshot.Settings with { Sources = Array.AsReadOnly(snapshot.Settings.Sources.ToArray()) },
+                Settings = snapshot.Settings is null ? null : OutboundSettings.Freeze(snapshot.Settings),
             };
             var previous = Snapshot;
             if (previous.Status == snapshot.Status && previous.Reason == snapshot.Reason && previous.NodePid == snapshot.NodePid &&

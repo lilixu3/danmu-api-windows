@@ -44,12 +44,42 @@ public sealed class RuntimePreparationService : IAsyncDisposable
             await _mutationGate.WaitAsync(_shutdown.Token).ConfigureAwait(false);
             try
             {
-                Publish(new(RuntimePreparationState.Preparing,
-                    "正在准备运行环境；首次准备需要复制随包 Node 与生产依赖，约需 10–30 秒（取决于磁盘与杀毒软件），之后启动只需几十毫秒。准备期间可以查看其他页面，但不能启动服务。"));
-                await _prepare(forceRepair, p => Publish(new(RuntimePreparationState.Preparing,
-                    $"正在准备运行环境：{PhaseText(p.Phase)} {p.Completed}/{p.Total}", p)), _shutdown.Token).ConfigureAwait(false);
-                _shutdown.Token.ThrowIfCancellationRequested();
-                Publish(new(RuntimePreparationState.Ready, "运行环境已就绪。"));
+                var started = System.Diagnostics.Stopwatch.StartNew();
+                var progressSync = new object();
+                BundledRuntimeProgress? latest = null;
+                var active = true;
+                void Report()
+                {
+                    if (!active) return;
+                    var phase = latest is null ? "校验并准备随包 Node 与生产依赖" : $"{PhaseText(latest.Phase)} {latest.Completed}/{latest.Total}";
+                    Publish(new(RuntimePreparationState.Preparing,
+                        $"正在准备运行环境：{phase} · 已用 {UpdateProgressText.Duration(started.Elapsed)}。准备期间可以查看其他页面，完成后可启动服务。", latest));
+                }
+                Report();
+                using var heartbeatCancellation = new CancellationTokenSource();
+                async Task HeartbeatAsync()
+                {
+                    using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+                    try
+                    {
+                        while (await timer.WaitForNextTickAsync(heartbeatCancellation.Token).ConfigureAwait(false))
+                            lock (progressSync) Report();
+                    }
+                    catch (OperationCanceledException) when (heartbeatCancellation.IsCancellationRequested) { }
+                }
+                var heartbeat = HeartbeatAsync();
+                try
+                {
+                    await _prepare(forceRepair, p => { lock (progressSync) { latest = p; Report(); } }, _shutdown.Token).ConfigureAwait(false);
+                    _shutdown.Token.ThrowIfCancellationRequested();
+                }
+                finally
+                {
+                    lock (progressSync) active = false;
+                    heartbeatCancellation.Cancel();
+                    await heartbeat.ConfigureAwait(false);
+                }
+                Publish(new(RuntimePreparationState.Ready, $"运行环境已就绪，本次准备用时 {UpdateProgressText.Duration(started.Elapsed)}。"));
             }
             finally { _mutationGate.Release(); }
         }

@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace DanmuApi.Platform;
@@ -10,7 +10,8 @@ public sealed record OutboundSettings(
     [property: JsonPropertyName("httpVersion")] string HttpVersion,
     [property: JsonPropertyName("dohUrl")] string DohUrl,
     [property: JsonPropertyName("connectTimeoutMs")] int ConnectTimeoutMs,
-    [property: JsonPropertyName("schemaVersion")] int SchemaVersion = 1)
+    [property: JsonPropertyName("schemaVersion")] int SchemaVersion = 1,
+    [property: JsonPropertyName("proxy"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProxySettings? Proxy = null)
 {
     public static OutboundSettings Default => new(false,
         Array.AsReadOnly(new[] { "bahamut", "tmdb", "dandan", "animeko" }), "auto", "", 3000);
@@ -18,12 +19,14 @@ public sealed record OutboundSettings(
     public static void Validate(OutboundSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        if (settings.SchemaVersion != 1) throw new FormatException("出站设置 schemaVersion 必须为 1。");
+        if (settings.SchemaVersion is not (1 or 2)) throw new FormatException("出站设置 schemaVersion 必须为 1 或 2。");
+        if ((settings.SchemaVersion == 2) != (settings.Proxy is not null)) throw new FormatException("Invalid network settings schema.");
+        settings.Proxy?.Validate();
         if (settings.Sources is null) throw new FormatException("出站设置 sources 必须是数组。");
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var source in settings.Sources)
         {
-            if (source is not ("bahamut" or "tmdb" or "dandan" or "animeko"))
+            if (source is not ("bahamut" or "tmdb" or "dandan" or "animeko" or "douban"))
                 throw new FormatException("出站设置 sources 包含未知来源。");
             if (!seen.Add(source)) throw new FormatException("出站设置 sources 不允许重复来源。");
         }
@@ -43,11 +46,22 @@ public sealed record OutboundSettings(
             throw new FormatException("出站设置 dohUrl 必须为 HTTPS 地址，不允许凭据、片段或空白；留空使用内置 DoH。");
     }
 
+    public static OutboundSettings Freeze(OutboundSettings settings) => settings with
+    {
+        Sources = Array.AsReadOnly(settings.Sources.ToArray()),
+        Proxy = settings.Proxy is not { } proxy ? null : proxy with
+        {
+            Nodes = Array.AsReadOnly(proxy.Nodes.ToArray()),
+            Rules = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(new Dictionary<string, string>(proxy.Rules, StringComparer.Ordinal)),
+        },
+    };
+
     public static bool Equivalent(OutboundSettings left, OutboundSettings right) =>
         left.SchemaVersion == right.SchemaVersion && left.Enabled == right.Enabled &&
         left.HttpVersion == right.HttpVersion && left.DohUrl == right.DohUrl &&
         left.ConnectTimeoutMs == right.ConnectTimeoutMs && left.Sources.Count == right.Sources.Count &&
-        new HashSet<string>(left.Sources, StringComparer.Ordinal).SetEquals(right.Sources);
+        new HashSet<string>(left.Sources, StringComparer.Ordinal).SetEquals(right.Sources) &&
+        ProxySettings.Equivalent(left.Proxy, right.Proxy);
 
     public static OutboundSettings Parse(JsonElement root)
     {
@@ -56,7 +70,7 @@ public sealed record OutboundSettings(
         foreach (var field in root.EnumerateObject())
         {
             if (!fields.Add(field.Name)) throw new FormatException("出站设置不允许重复字段。");
-            if (field.Name is not ("schemaVersion" or "enabled" or "sources" or "httpVersion" or "dohUrl" or "connectTimeoutMs"))
+            if (field.Name is not ("schemaVersion" or "enabled" or "sources" or "httpVersion" or "dohUrl" or "connectTimeoutMs" or "proxy"))
                 throw new FormatException("出站设置包含未知字段。");
         }
         JsonElement Field(string name, JsonValueKind kind)
@@ -78,7 +92,8 @@ public sealed record OutboundSettings(
             throw new FormatException("出站设置 sources 只能包含字符串。")).ToArray();
         var settings = new OutboundSettings(enabled.GetBoolean(), Array.AsReadOnly(sources),
             Field("httpVersion", JsonValueKind.String).GetString()!,
-            Field("dohUrl", JsonValueKind.String).GetString()!, Integer("connectTimeoutMs"), Integer("schemaVersion"));
+            Field("dohUrl", JsonValueKind.String).GetString()!, Integer("connectTimeoutMs"), Integer("schemaVersion"),
+            root.TryGetProperty("proxy", out var proxy) ? ProxySettings.Parse(proxy) : null);
         Validate(settings);
         return settings;
     }
@@ -164,10 +179,16 @@ public sealed class OutboundSettingsStore : IOutboundSettingsStore
             try
             {
                 OutboundSettings.Validate(settings);
-                var frozen = settings with { Sources = Array.AsReadOnly(settings.Sources.ToArray()) };
+                var frozen = OutboundSettings.Freeze(settings);
                 var content = JsonSerializer.SerializeToUtf8Bytes(frozen);
                 if (content.Length > MaxDocumentBytes) throw new FormatException("出站设置超过 1 MiB 限制。");
                 Directory.CreateDirectory(DirectoryPath);
+                if (frozen.SchemaVersion == 2)
+                {
+                    NetworkSettingsSecurity.Protect(DirectoryPath);
+                    if (File.Exists(SettingsPath) && ReadCore().SchemaVersion == 1 && !File.Exists(SettingsPath + ".v1.bak"))
+                        File.Copy(SettingsPath, SettingsPath + ".v1.bak", overwrite: false);
+                }
                 temporary = Path.Combine(DirectoryPath, $"settings.json.tmp-{Guid.NewGuid():N}");
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {

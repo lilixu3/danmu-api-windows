@@ -23,13 +23,19 @@ public sealed class CoreEnvCatalogTests
         var outputFormat = Find(definitions, "DANMU_OUTPUT_FORMAT");
         Assert.Equal(CoreEnvType.Select, outputFormat.Type);
         Assert.Contains("json", outputFormat.Options);
+        Assert.Contains("xml", outputFormat.Options);
+        Assert.Contains("ass", outputFormat.Options);
         Assert.Contains("artplayer.json", outputFormat.Options);
-        Assert.Contains("danuni.binpb", outputFormat.Options);
+        // 1.22 起核心导入 dan-any v3，danAnyFormats 变成 v3 适配器目录（danuni.v2.binpb 等）。
+        Assert.Contains("danuni.v2.binpb", outputFormat.Options);
+        Assert.Contains("bili.pb", outputFormat.Options);
         Assert.Equal("json", outputFormat.DefaultValue);
 
         var sourceOrder = Find(definitions, "SOURCE_ORDER");
         Assert.Equal(CoreEnvType.MultiSelect, sourceOrder.Type);
         Assert.Contains("douban", sourceOrder.Options);
+        Assert.Contains("lanerc", sourceOrder.Options);
+        Assert.Contains("5dm", sourceOrder.Options);
         Assert.Equal("douban,360,renren,hanjutv", sourceOrder.DefaultValue);
 
         var offset = Find(definitions, "DANMU_OFFSET");
@@ -41,11 +47,27 @@ public sealed class CoreEnvCatalogTests
         Assert.Equal(50m, limit.Maximum);
         Assert.Equal("3", limit.DefaultValue);
 
+        var assFont = Find(definitions, "ASS_FONT_NAME");
+        Assert.Equal(CoreEnvType.Combo, assFont.Type);
+        Assert.Contains("Microsoft YaHei", assFont.Options);
+        Assert.Equal("Microsoft YaHei", assFont.DefaultValue);
+
+        var titlePlatformMap = Find(definitions, "TITLE_PLATFORM_MAP");
+        Assert.Equal(CoreEnvType.Map, titlePlatformMap.Type);
+        Assert.Contains("dandan", titlePlatformMap.Options);
+        Assert.Contains("lanerc", titlePlatformMap.Options);
+        Assert.Contains("5dm", titlePlatformMap.Options);
+
         Assert.True(Find(definitions, "TOKEN").IsSensitive);
         Assert.True(Find(definitions, "BILIBILI_COOKIE").IsSensitive);
         Assert.True(Find(definitions, "LOCAL_REDIS_URL").IsSensitive);
+        Assert.True(Find(definitions, "VOD_SERVERS").IsSensitive);
+        Assert.True(Find(definitions, "OTHER_SERVER").IsSensitive);
+        Assert.True(Find(definitions, "TITLE_MAPPING_TABLE_URL").IsSensitive);
+        Assert.True(Find(definitions, "DANMU_WATERMARK_SECRET").IsSensitive);
         Assert.True(Find(definitions, "ADMIN_TOKEN").IsAdministratorManaged);
         Assert.False(Find(definitions, "BLOCKED_WORDS").IsSensitive);
+        Assert.False(Find(definitions, "ASS_FONT_NAME").IsSensitive);
         Assert.Contains("专业的影视匹配专家", Find(definitions, "AI_MATCH_PROMPT").DefaultValue);
     }
 
@@ -128,6 +150,62 @@ public sealed class CoreEnvCatalogTests
         Assert.Contains(expected, error.Message);
         Assert.True(error.Line > 0);
         Assert.True(error.Column > 0);
+    }
+
+    /// <summary>
+    /// 1.22 的 envs.js 新增 accessor/sensitive 字段、combo 类型、ASS_FONT_PRESETS 静态数组、
+    /// 参数化的 this.get(key, ...)（resolveTitleMappingTable）以及 load() 内计算的 platformOptions。
+    /// </summary>
+    [Fact]
+    public void ParsesNewMetadataAndConfiguredPlatformOptions()
+    {
+        const string source = """
+            class Envs {
+              static ALLOWED_PLATFORMS = ['qiyi', 'qq', 'youku', 'dandan', 'animeko'];
+              static MERGE_ALLOWED_SOURCES = ['dandan', 'animeko', 'tencent'];
+              static ASS_FONT_PRESETS = ['Microsoft YaHei', 'Arial'];
+              static resolveTitleMappingTable(key = 'TITLE_MAPPING_TABLE', normalizeKey = value => value) {
+                return this.get(key, '', 'string');
+              }
+              static load() {
+                const platformOptions = [...new Set([
+                  ...this.ALLOWED_PLATFORMS,
+                  'dandan&animeko'
+                ])];
+                const envVarConfig = {
+                  'ASS_FONT_NAME': { category: 'danmu', type: 'combo', options: this.ASS_FONT_PRESETS, description: '字体', accessor: 'assFontName' },
+                  'TITLE_PLATFORM_MAP': { category: 'match', type: 'map', options: platformOptions, description: '映射', accessor: 'titlePlatformMap' },
+                  'TITLE_MAPPING_TABLE': { category: 'match', type: 'map', description: '映射', accessor: 'titleMappingTable' },
+                  'DANMU_WATERMARK_SECRET': { category: 'danmu', type: 'text', description: '密钥', accessor: 'danmuWatermarkSecret', sensitive: true },
+                };
+                return {
+                  titlePlatformMap: this.resolveTitleMappingTable('TITLE_PLATFORM_MAP'),
+                  assFontName: this.get('ASS_FONT_NAME', 'Microsoft YaHei', 'string'),
+                };
+              }
+            }
+            """;
+
+        var definitions = CoreEnvCatalog.Parse(
+            source,
+            new Dictionary<string, string>
+            {
+                ["MERGE_SOURCE_PAIRS"] = "dandan&animeko,unknown",
+                ["PLATFORM_ORDER"] = "tencent&youku,qiyi",
+            });
+
+        var assFont = Find(definitions, "ASS_FONT_NAME");
+        Assert.Equal(CoreEnvType.Combo, assFont.Type);
+        Assert.Equal(["Microsoft YaHei", "Arial"], assFont.Options);
+        Assert.Equal("Microsoft YaHei", assFont.DefaultValue);
+
+        var platformOptions = Find(definitions, "TITLE_PLATFORM_MAP").Options;
+        Assert.Equal(
+            ["qiyi", "qq", "youku", "dandan", "animeko", "dandan&animeko", "qq&youku"],
+            platformOptions);
+        Assert.Null(Find(definitions, "TITLE_MAPPING_TABLE").DefaultValue);
+        Assert.True(Find(definitions, "DANMU_WATERMARK_SECRET").IsSensitive);
+        Assert.False(Find(definitions, "TITLE_PLATFORM_MAP").IsSensitive);
     }
 
     [Fact]

@@ -45,6 +45,7 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _tmdb;
     [ObservableProperty] private bool _dandan;
     [ObservableProperty] private bool _animeko;
+    [ObservableProperty] private bool _douban;
     [ObservableProperty] private OutboundHttpOption? _selectedHttpOption;
     [ObservableProperty] private string _dohUrl = string.Empty;
     [ObservableProperty] private string _connectTimeoutText = string.Empty;
@@ -66,8 +67,10 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isDiagnosing;
     [ObservableProperty] private OutboundDiagnosticItem? _selectedDiagnostic;
 
-    public OutboundDirectViewModel(IOutboundDirectService service, IAppDiagnostics diagnostics, TimeProvider? clock = null)
+    public OutboundDirectViewModel(IOutboundDirectService service, IAppDiagnostics diagnostics, TimeProvider? clock = null, NetworkSettingsViewModel? network = null)
     {
+        Network = network;
+        if (Network is not null) Network.PropertyChanged += OnNetworkChanged;
         _service = service ?? throw new ArgumentNullException(nameof(service));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _clock = clock ?? TimeProvider.System;
@@ -78,6 +81,19 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
         _service.Changed += OnServiceChanged;
     }
 
+    private void OnNetworkChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(NetworkSettingsViewModel.SourceCount)) OnPropertyChanged(nameof(SourceSummary));
+        if (args.PropertyName == nameof(NetworkSettingsViewModel.IsBusy))
+        {
+            if (Network?.IsBusy == false && !IsBusy && !IsRefreshing && !IsConfigurationEditing) TryReadConfiguration(preserveDraft: HasUnsavedChanges);
+            NotifyState();
+        }
+    }
+    public NetworkSettingsViewModel? Network { get; }
+    public bool HasNetworkSettings => Network is not null;
+    public bool CanUseNetworkPage => !IsBusy && !IsConfigurationEditing && !_disposed;
+
     public IReadOnlyList<OutboundHttpOption> HttpOptions { get; } =
     [new("auto", "自动选择"), new("h2", "仅 HTTP/2"), new("h3", "仅 HTTP/3")];
     public ObservableCollection<OutboundDiagnosticItem> DiagnosticRows { get; } = [];
@@ -87,7 +103,7 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
     public bool HasProblems => ValidationText.Length != 0;
     public bool HasDiagnosticRows => DiagnosticRows.Count != 0;
     public bool HasSelectedDiagnostic => SelectedDiagnostic is not null;
-    public bool CanEditConfiguration => IsConfigurationLoaded && !IsBusy && !_disposed;
+    public bool CanEditConfiguration => Network?.IsBusy != true && IsConfigurationLoaded && !IsBusy && !_disposed;
     public bool CanApply => CanEditConfiguration && !IsRefreshing && HasUnsavedChanges && !HasProblems;
     public bool CanRefresh => !IsBusy && !IsRefreshing && !_disposed;
     public bool CanToggleEnabled => CanEditConfiguration && !IsRefreshing;
@@ -96,8 +112,9 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
     public bool SavedTmdbSelected => _savedSettings?.Sources.Contains("tmdb", StringComparer.Ordinal) == true;
     public bool SavedDandanSelected => _savedSettings?.Sources.Contains("dandan", StringComparer.Ordinal) == true;
     public bool SavedAnimekoSelected => _savedSettings?.Sources.Contains("animeko", StringComparer.Ordinal) == true;
+    public bool SavedDoubanSelected => _savedSettings?.Sources.Contains("douban", StringComparer.Ordinal) == true;
     public string SourceSelectionText => IsConfigurationLoaded && _savedSettings is not null
-        ? $"已选 {_savedSettings.Sources.Count.ToString(CultureInfo.InvariantCulture)} / 4" : "已选 — / 4";
+        ? $"已选 {_savedSettings.Sources.Count.ToString(CultureInfo.InvariantCulture)} / 5" : "已选 — / 5";
     public bool CanOpenConfiguration => CanRefresh && !IsConfigurationEditing;
     public bool CanOpenDiagnostics => CanRefresh && !IsConfigurationEditing;
     public bool CanCancel => IsDiagnosing && _operation is { IsCancellationRequested: false };
@@ -134,9 +151,16 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
         : Snapshot.Status is not ("off" or "starting" or "ready" or "failed")
             ? "当前服务返回了不支持的增强直连状态，拒绝报告运行成功。"
             : SafeText(Snapshot.Reason);
-    public string SourceSummary => !IsConfigurationLoaded || _savedSettings is null ? "配置读取失败"
-        : _savedSettings.Sources.Count == 0 ? "未选择来源"
-        : string.Join(" / ", _savedSettings.Sources.Select(SourceLabel));
+    public string AdvancedSectionTitle => HasNetworkSettings ? "高级连接参数与诊断" : "增强直连 · 高级与诊断";
+    public string SourceSummary
+    {
+        get
+        {
+            if (!IsConfigurationLoaded || _savedSettings is null) return "配置读取失败";
+            var sources = Network is { IsConfigurationLoaded: true } ? Network.Sources.Where(source => source.SavedRouteValue == "enhanced").Select(source => source.Id).ToArray() : _savedSettings.Sources;
+            return sources.Count == 0 ? (HasNetworkSettings ? "未选择增强来源" : "未选择来源") : string.Join(" / ", sources.Select(SourceLabel));
+        }
+    }
     public string ConnectionSummary
     {
         get
@@ -197,7 +221,11 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
         else _diagnostics.Record(FailureText(operation, error));
     }
 
-    public Task ActivateAsync() => CanRefresh ? RefreshAsync() : Task.CompletedTask;
+    public Task ActivateAsync()
+    {
+        if (Network is { IsBusy: false, IsEditingNode: false, EditingSource: null }) Network.ReloadCommand.Execute(null);
+        return CanRefresh ? RefreshAsync() : Task.CompletedTask;
+    }
     public bool IsMonitoring => _monitoring is not null;
     public string MonitoringText => IsMonitoring ? "页面显示期间每 2 秒刷新实际状态。" : "页面监控已暂停；重新进入时刷新。";
 
@@ -268,6 +296,7 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
     partial void OnTmdbChanged(bool value) => FormChanged();
     partial void OnDandanChanged(bool value) => FormChanged();
     partial void OnAnimekoChanged(bool value) => FormChanged();
+    partial void OnDoubanChanged(bool value) => FormChanged();
     partial void OnSelectedHttpOptionChanged(OutboundHttpOption? value) => FormChanged();
     partial void OnDohUrlChanged(string value) => FormChanged();
     partial void OnConnectTimeoutTextChanged(string value) => FormChanged();
@@ -305,6 +334,7 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
             Tmdb = settings.Sources.Contains("tmdb");
             Dandan = settings.Sources.Contains("dandan");
             Animeko = settings.Sources.Contains("animeko");
+            Douban = settings.Sources.Contains("douban");
             SelectedHttpOption = HttpOptions.Single(option => option.Value == settings.HttpVersion);
             DohUrl = settings.DohUrl;
             ConnectTimeoutText = settings.ConnectTimeoutMs.ToString(CultureInfo.InvariantCulture);
@@ -331,11 +361,12 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
         if (Tmdb) sources.Add("tmdb");
         if (Dandan) sources.Add("dandan");
         if (Animeko) sources.Add("animeko");
+        if (Douban) sources.Add("douban");
         if (_savedSettings.Enabled && sources.Count == 0) problems.Add("来源：启用时至少选择一个来源。");
         if (!int.TryParse(ConnectTimeoutText, NumberStyles.None, CultureInfo.InvariantCulture, out var timeout) || timeout is < 1 or > 60000)
             problems.Add("连接超时：请输入 1 到 60000 的整数，单位毫秒（ms）。");
         if (SelectedHttpOption is null) problems.Add("HTTP 模式：请选择自动协商、HTTP/2 或 HTTP/3。");
-        var candidate = new OutboundSettings(_savedSettings.Enabled, sources.ToArray(), SelectedHttpOption?.Value ?? string.Empty, DohUrl, timeout);
+        var candidate = _savedSettings with { Sources = sources.ToArray(), HttpVersion = SelectedHttpOption?.Value ?? string.Empty, DohUrl = DohUrl, ConnectTimeoutMs = timeout };
         // Reuse the platform contract for HTTPS URL and transport validation; never normalize a bad value.
         if (problems.Count == 0)
         {
@@ -366,6 +397,9 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
         var settings = BuildForm(out var problem);
         if (settings is null) { ValidationText = problem; OnPropertyChanged(nameof(HasProblems)); SetFailure("配置未保存：" + problem, null); return; }
         if (!HasUnsavedChanges) return;
+        if (!TryReadConfiguration(preserveDraft: true)) return;
+        var latest = _savedSettings!;
+        settings = latest with { Sources = Network is null ? settings.Sources : latest.Sources, HttpVersion = settings.HttpVersion, DohUrl = settings.DohUrl, ConnectTimeoutMs = settings.ConnectTimeoutMs };
         await SaveAsync(settings, SavePurpose.Configuration).ConfigureAwait(true);
     }
 
@@ -374,7 +408,9 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
     {
         LastSaveSucceeded = false;
         if (!CanToggleEnabled || _savedSettings is null) return;
-        var candidate = _savedSettings with { Enabled = !_savedSettings.Enabled };
+        if (!TryReadConfiguration(preserveDraft: true)) return;
+        var latest = _savedSettings!;
+        var candidate = latest with { Enabled = !latest.Enabled };
         if (candidate.Enabled && candidate.Sources.Count == 0)
         {
             ConfigurationMessage = "启用失败：请先在主页面勾选至少一个来源，再打开增强直连。";
@@ -391,7 +427,7 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
         {
             if (!CanToggleSource || _savedSettings is null) return;
             LastSaveSucceeded = false;
-            if (source is not ("bahamut" or "tmdb" or "dandan" or "animeko"))
+            if (source is not ("bahamut" or "tmdb" or "dandan" or "animeko" or "douban"))
             {
                 ConfigurationMessage = "来源修改失败：未知的增强直连来源。";
                 SetFailure(ConfigurationMessage, null);
@@ -698,6 +734,7 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(SavedTmdbSelected));
         OnPropertyChanged(nameof(SavedDandanSelected));
         OnPropertyChanged(nameof(SavedAnimekoSelected));
+        OnPropertyChanged(nameof(SavedDoubanSelected));
         OnPropertyChanged(nameof(SourceSelectionText));
     }
     private void NotifyState()
@@ -717,6 +754,7 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
     }
     private void NotifyCommands()
     {
+        OnPropertyChanged(nameof(CanUseNetworkPage));
         OnPropertyChanged(nameof(CanEditConfiguration));
         OnPropertyChanged(nameof(CanApply));
         OnPropertyChanged(nameof(CanRefresh));
@@ -736,14 +774,14 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
     }
 
     internal static string SourceLabel(string source) => source switch
-    { "bahamut" => "巴哈姆特", "tmdb" => "TMDB", "dandan" => "弹弹play", "animeko" => "Animeko", _ => source };
+    { "bahamut" => "巴哈姆特", "tmdb" => "TMDB", "dandan" => "弹弹play", "animeko" => "Animeko", "douban" => "豆瓣", _ => source };
 
     internal static string HttpLabel(string version) => version switch
     { "auto" => "自动协商", "h2" => "HTTP/2", "h3" => "HTTP/3", _ => "未确认" };
 
     internal static string SafeText(string text)
     {
-        var safe = Regex.Replace(text, @"https?://[^\s<>""']+", match =>
+        var safe = Regex.Replace(text, @"(?:https?|socks5h?)://[^\s<>""']+", match =>
             Uri.TryCreate(match.Value, UriKind.Absolute, out var uri) ? $"{uri.Scheme}://{uri.Host}/…" : "[地址已隐藏]", RegexOptions.IgnoreCase);
         safe = Regex.Replace(safe, @"[0-9a-fA-F]{64}", "[会话值已隐藏]");
         safe = Regex.Replace(safe, @"\bBearer\s+[^\s,;]+", "Bearer ***", RegexOptions.IgnoreCase);
@@ -756,6 +794,7 @@ public sealed partial class OutboundDirectViewModel : ViewModelBase, IDisposable
         if (_disposed) return;
         _disposed = true;
         _service.Changed -= OnServiceChanged;
+        if (Network is not null) Network.PropertyChanged -= OnNetworkChanged;
         EndMonitoring();
         _lifetime.Cancel();
         _operation?.Cancel();

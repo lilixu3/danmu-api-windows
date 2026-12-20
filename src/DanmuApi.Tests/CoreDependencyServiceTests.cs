@@ -341,6 +341,52 @@ public sealed class CoreDependencyServiceTests
         finally { if (File.Exists(oldFile)) File.SetAttributes(oldFile, FileAttributes.Normal); }
     }
 
+    /// <summary>
+    /// 1.21 及以前的旧核心仍声明 @dan-uni/dan-any ^2.3.9；App 内置的 v3 包带 compat 转发入口，
+    /// 并与 ASS 扩展目录下的 2.3.9 共用 UniDB，因此这套双版本布局必须被判定为满足旧声明；
+    /// 任一 bridge 文件或旧包缺失都要照实报缺失。
+    /// </summary>
+    [SkippableFact]
+    public async Task LegacyDanAnyRequirementIsSatisfiedOnlyByCompleteV3BridgeLayout()
+    {
+        using var f = new Fixture();
+        f.Require(new() { ["@dan-uni/dan-any"] = "^2.3.9" });
+        var danAny = Path.Combine(f.Project, "node_modules", "@dan-uni", "dan-any");
+        Directory.CreateDirectory(danAny);
+        File.WriteAllText(Path.Combine(danAny, "package.json"), """
+            {"name":"@dan-uni/dan-any","version":"3.4.2","main":"index.js",
+             "exports":{".":"./index.js","./adapters":"./compat/adapters.mjs","./core/main/pure":"./compat/pure.mjs"}}
+            """);
+        File.WriteAllText(Path.Combine(danAny, "index.js"), "module.exports = 42;");
+        Directory.CreateDirectory(Path.Combine(danAny, "compat"));
+        File.WriteAllText(Path.Combine(danAny, "compat", "adapters.mjs"), "export {};");
+        File.WriteAllText(Path.Combine(danAny, "compat", "pure.mjs"), "export {};");
+        var legacy = Path.Combine(f.Project, "node_modules", "@dan-uni", "dan-any-ext-ass", "node_modules", "@dan-uni", "dan-any");
+        Directory.CreateDirectory(Path.Combine(legacy, "dist", "core", "main"));
+        File.WriteAllText(Path.Combine(legacy, "package.json"), "{\"name\":\"@dan-uni/dan-any\",\"version\":\"2.3.9\"}");
+        File.WriteAllText(Path.Combine(legacy, "dist", "adapters.mjs"), "export {};");
+        File.WriteAllText(Path.Combine(legacy, "dist", "core", "main", "pure.mjs"), "export {};");
+
+        using var service = f.Service();
+        Assert.True((await service.CheckAsync(ManagedCoreVariant.Stable)).IsHealthy);
+
+        File.Delete(Path.Combine(danAny, "compat", "pure.mjs"));
+        var result = await service.CheckAsync(ManagedCoreVariant.Stable);
+        Assert.False(result.IsHealthy);
+        Assert.Contains(result.Issues, issue => issue.Name == "@dan-uni/dan-any");
+    }
+
+    [SkippableFact]
+    public async Task NewDanAnyRequirementIsSatisfiedByV3PackageDirectly()
+    {
+        using var f = new Fixture();
+        f.Require(new() { ["@dan-uni/dan-any"] = "^3.4.2" });
+        f.PublicPackage("@dan-uni/dan-any", "3.4.2");
+
+        using var service = f.Service();
+        Assert.True((await service.CheckAsync(ManagedCoreVariant.Stable)).IsHealthy);
+    }
+
     [Fact]
     public async Task InstallerMaintenanceLeaseSerializesActualDeleteAndSupportsCancellation()
     {
