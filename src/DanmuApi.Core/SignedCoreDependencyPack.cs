@@ -181,7 +181,7 @@ internal sealed class SignedCoreDependencyPack(HttpClient http, string publicKey
         }
         if (path.Length > 1024) throw new InvalidDataException("依赖 ZIP 路径过长");
     }
-    private static bool IsNative(string p) => Regex.IsMatch(p, @"(?:\.(?:node|so|dll|dylib|exe)$|/binding\.gyp$|/prebuilds/)", RegexOptions.IgnoreCase);
+    internal static bool IsNative(string p) => Regex.IsMatch(p, @"(?:\.(?:node|so|dll|dylib|exe)$|/binding\.gyp$|/prebuilds/)", RegexOptions.IgnoreCase);
     private static void ValidateHash(string hash)
     {
         if (!Regex.IsMatch(hash ?? "", "^[0-9a-f]{64}$")) throw new InvalidDataException("签名依赖包 SHA256 字段无效");

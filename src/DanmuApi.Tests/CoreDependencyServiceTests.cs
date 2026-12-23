@@ -346,17 +346,18 @@ public sealed class CoreDependencyServiceTests
     /// 并与 ASS 扩展目录下的 2.3.9 共用 UniDB，因此这套双版本布局必须被判定为满足旧声明；
     /// 任一 bridge 文件或旧包缺失都要照实报缺失。
     /// </summary>
-    [SkippableFact]
-    public async Task LegacyDanAnyRequirementIsSatisfiedOnlyByCompleteV3BridgeLayout()
+    [SkippableTheory]
+    [InlineData("3.4.2")]
+    [InlineData("3.6.6")]
+    public async Task LegacyDanAnyRequirementIsSatisfiedOnlyByCompleteV3BridgeLayout(string version)
     {
         using var f = new Fixture();
         f.Require(new() { ["@dan-uni/dan-any"] = "^2.3.9" });
         var danAny = Path.Combine(f.Project, "node_modules", "@dan-uni", "dan-any");
         Directory.CreateDirectory(danAny);
-        File.WriteAllText(Path.Combine(danAny, "package.json"), """
-            {"name":"@dan-uni/dan-any","version":"3.4.2","main":"index.js",
-             "exports":{".":"./index.js","./adapters":"./compat/adapters.mjs","./core/main/pure":"./compat/pure.mjs"}}
-            """);
+        File.WriteAllText(Path.Combine(danAny, "package.json"),
+            "{\"name\":\"@dan-uni/dan-any\",\"version\":\"" + version + "\",\"main\":\"index.js\"," +
+            "\"exports\":{\".\":\"./index.js\",\"./adapters\":\"./compat/adapters.mjs\",\"./core/main/pure\":\"./compat/pure.mjs\"}}");
         File.WriteAllText(Path.Combine(danAny, "index.js"), "module.exports = 42;");
         Directory.CreateDirectory(Path.Combine(danAny, "compat"));
         File.WriteAllText(Path.Combine(danAny, "compat", "adapters.mjs"), "export {};");
@@ -376,12 +377,14 @@ public sealed class CoreDependencyServiceTests
         Assert.Contains(result.Issues, issue => issue.Name == "@dan-uni/dan-any");
     }
 
-    [SkippableFact]
-    public async Task NewDanAnyRequirementIsSatisfiedByV3PackageDirectly()
+    [SkippableTheory]
+    [InlineData("^3.4.2", "3.4.2")]
+    [InlineData("^3.6.6", "3.6.6")]
+    public async Task NewDanAnyRequirementIsSatisfiedByV3PackageDirectly(string range, string version)
     {
         using var f = new Fixture();
-        f.Require(new() { ["@dan-uni/dan-any"] = "^3.4.2" });
-        f.PublicPackage("@dan-uni/dan-any", "3.4.2");
+        f.Require(new() { ["@dan-uni/dan-any"] = range });
+        f.PublicPackage("@dan-uni/dan-any", version);
 
         using var service = f.Service();
         Assert.True((await service.CheckAsync(ManagedCoreVariant.Stable)).IsHealthy);

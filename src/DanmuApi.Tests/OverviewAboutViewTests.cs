@@ -144,9 +144,10 @@ public sealed partial class MainWindowViewModelBehaviorTests
         var paths = CreateRuntime(directory.Path, "preview-only-token");
         var settings = new RecordingSettingsStore();
         settings.Values["ipv6_enabled"] = "true";
+        var dialogs = new RecordingDialogService();
         await using var model = CreateViewModel(paths, settings,
             new RecordingRuntimeController(new RuntimeSnapshot(DesktopRuntimeState.Stopped)),
-            dialogs: new RecordingDialogService(), healthClient: new PreviewHealthClient());
+            dialogs: dialogs, healthClient: new PreviewHealthClient());
         // The production minimum is 960. Lower it only in this fixture to stress the actual shell at 720.
         var window = new MainWindow { DataContext = model, MinWidth = 0, Width = width, Height = height,
             RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light };
@@ -191,7 +192,7 @@ public sealed partial class MainWindowViewModelBehaviorTests
             var core = view.FindControl<Border>("DiagnosticsPanel")!;
             var details = view.FindControl<Border>("AddressDetailsPanel")!;
             Assert.True(details.IsEffectivelyVisible);
-            var right = view.FindControl<StackPanel>("RightPanels")!;
+            var right = view.FindControl<Grid>("RightPanels")!;
             Assert.Equal(new Control[] { view.FindControl<Border>("TrendPanel")!, core }, right.Children);
             Assert.Same(model.NavigateCoreCommand, view.FindControl<Button>("ManageCoreButton")!.Command);
             Assert.Same(model.OpenCoreRuntimeDirectoryCommand, view.FindControl<Button>("OpenRuntimeDirectoryButton")!.Command);
@@ -236,9 +237,26 @@ public sealed partial class MainWindowViewModelBehaviorTests
                 Assert.InRange(position.X + button.Bounds.Width, inset.Bounds.Width - 2, inset.Bounds.Width);
                 Assert.True(row.Children[1].Bounds.Right <= button.Bounds.Left);
             }
-            model.Runtime = new RuntimeSnapshot(DesktopRuntimeState.Failed, FailureReason: "测试退出：exit 1");
+            model.Runtime = new RuntimeSnapshot(DesktopRuntimeState.Failed, FailureReason:
+                "测试退出：exit 1\n" + string.Join('\n', Enumerable.Repeat("MODULE_NOT_FOUND preview-only-token", 24)) + "\nFINAL_ERROR");
             Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
             Assert.False(restart.IsVisible);
+            var diagnosticScroll = view.FindControl<ScrollViewer>("DiagnosticScroll")!;
+            Assert.True(diagnosticScroll.IsEffectivelyVisible);
+            Assert.InRange(diagnosticScroll.Bounds.Height, 1, 90);
+            Assert.True(diagnosticScroll.Extent.Height > diagnosticScroll.Viewport.Height);
+            var copy = view.FindControl<Button>("CopyDiagnosticButton")!;
+            Assert.True(copy.IsEffectivelyVisible);
+            await ((CommunityToolkit.Mvvm.Input.IAsyncRelayCommand)copy.Command!).ExecuteAsync(null);
+            Assert.Contains("FINAL_ERROR", dialogs.CopiedText);
+            Assert.DoesNotContain("preview-only-token", dialogs.CopiedText);
+            if (view.Bounds.Width >= 700)
+            {
+                var serviceBottom = service.TranslatePoint(default, view)!.Value.Y + service.Bounds.Height;
+                var coreBottom = core.TranslatePoint(default, view)!.Value.Y + core.Bounds.Height;
+                Assert.InRange(Math.Abs(serviceBottom - coreBottom), 0, 1);
+            }
             model.Runtime = new RuntimeSnapshot(DesktopRuntimeState.Stopped);
             model.RequestTrend.Reset();
             scroll.Offset = new Vector(0, 360);

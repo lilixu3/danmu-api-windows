@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -378,7 +379,8 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
                 .ToArray();
             if (diagnostics.Length > 0)
             {
-                return string.Join(Environment.NewLine, diagnostics);
+                var text = string.Join(Environment.NewLine, diagnostics);
+                return Runtime.State == DesktopRuntimeState.Failed ? RedactFailureDiagnostic(text) : text;
             }
 
             return Runtime.State switch
@@ -395,6 +397,30 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
             };
         }
     }
+    private string RedactFailureDiagnostic(string text)
+    {
+        foreach (var secret in new[] { _token, _adminSession.CurrentAdminTokenOrNull() })
+        {
+            if (string.IsNullOrWhiteSpace(secret)) continue;
+            foreach (var form in RuntimeEndpointBuilder.TokenTextForms(secret))
+                text = text.Replace(form, "***", StringComparison.OrdinalIgnoreCase);
+        }
+        return DiagnosticRedactor.Mask(text);
+    }
+
+    [RelayCommand]
+    private async Task CopyDiagnosticAsync()
+    {
+        if (Runtime.State != DesktopRuntimeState.Failed) return;
+        try { await _dialogService.CopyTextAsync(DiagnosticText); }
+        catch (Exception error)
+        {
+            _actionDiagnostic = "复制诊断失败：" + RedactFailureDiagnostic(error.Message);
+            _diagnostics?.Record(_actionDiagnostic);
+            OnPropertyChanged(nameof(DiagnosticText));
+        }
+    }
+
     public string CoreVersionText => _config is null
         ? "配置无效"
         : CoreVersionReader.Inspect(_paths.NodeProjectDirectory, _config.Variant) switch

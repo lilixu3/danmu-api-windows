@@ -2,7 +2,7 @@ param(
   [Parameter(Mandatory=$true)][string]$NodeModulesDirectory,
   [switch]$Validate
 )
-# @dan-uni/dan-any 3.4.1/3.4.2 npm tarballs ship without the legacy subpaths that
+# @dan-uni/dan-any 3.4.1/3.4.2/3.6.6 npm tarballs ship without the legacy subpaths that
 # pre-1.22 cores import (./adapters and ./core/main/pure). The v3 package is installed
 # alongside @dan-uni/dan-any-ext-ass 2.2.3, whose nested @dan-uni/dan-any 2.3.9 still
 # owns the legacy entry points. Add the two compat forwarders and expose them in
@@ -23,7 +23,7 @@ if (-not (Test-Path -LiteralPath $v3Package -PathType Leaf)) { throw ('Missing @
 if (-not (Test-Path -LiteralPath $legacyPackage -PathType Leaf)) { throw ('Missing legacy @dan-uni/dan-any under dan-any-ext-ass: ' + $legacyPackage) }
 
 $v3 = Get-Content -LiteralPath $v3Package -Raw | ConvertFrom-Json
-if ($v3.name -ne '@dan-uni/dan-any' -or $v3.version -notin @('3.4.1', '3.4.2')) {
+if ($v3.name -ne '@dan-uni/dan-any' -or $v3.version -notin @('3.4.1', '3.4.2', '3.6.6')) {
   throw ('Unexpected @dan-uni/dan-any version: ' + $v3.version)
 }
 if (-not $v3.exports) { throw 'Missing @dan-uni/dan-any exports object' }

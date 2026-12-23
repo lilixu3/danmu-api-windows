@@ -20,7 +20,7 @@ public partial class OverviewView : UserControl
         Grid.SetRow(AddressDetailsPanel, narrow ? 2 : 1);
         Grid.SetColumnSpan(AddressDetailsPanel, narrow ? 1 : 2);
         DetailColumns.RowDefinitions = new RowDefinitions(narrow ? "Auto,Auto,Auto" : "Auto,Auto");
-        // The trend and core measure at their natural height; the service stretches to the same row bottom.
+        // Either column can be taller, especially when startup diagnostics are visible.
         ServicePanel.MinHeight = 0;
     }
 }

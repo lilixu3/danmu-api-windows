@@ -30,6 +30,23 @@ public sealed class RuntimeControllerTests
     }
 
     [Fact]
+    public async Task DependencyMismatchBlocksStartAndRestartAfterAdoptionMiss()
+    {
+        using var directory = new TemporaryDirectory();
+        var config = CreateConfig(directory.Path);
+        File.WriteAllText(Path.Combine(config.ScriptDir, "danmu_api_stable", "worker.js"), "// core");
+        var supervisor = new FakeSupervisor();
+        await using var controller = new RuntimeController(supervisor, () => config,
+            checkDependencies: (_, _) => throw new IOException("缺少 demo@^2.0.0"));
+        await controller.StartAsync();
+        Assert.Contains("demo@^2.0.0", controller.Snapshot.FailureReason);
+        await controller.RestartAsync();
+        Assert.Equal(DesktopRuntimeState.Failed, controller.Snapshot.State);
+        Assert.Contains("demo@^2.0.0", controller.Snapshot.FailureReason);
+        Assert.Equal(["adopt", "adopt"], supervisor.Calls);
+    }
+
+    [Fact]
     public async Task BackupMaintenanceLeaseSerializesStartUntilRestoreCompletes()
     {
         using var directory = new TemporaryDirectory();

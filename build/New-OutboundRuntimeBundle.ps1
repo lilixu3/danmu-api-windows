@@ -5,7 +5,8 @@ param(
   [Parameter(Mandatory=$true)][ValidateSet('x64','x86','arm64')][string]$Arch,
   [Parameter(Mandatory=$true,ParameterSetName='Create')][string]$OutboundArtifact,
   [Parameter(ParameterSetName='Create')][string]$HostSource='',
-  [Parameter(Mandatory=$true,ParameterSetName='Validate')][switch]$ValidateOnly
+  [Parameter(Mandatory=$true,ParameterSetName='Validate')][switch]$ValidateOnly,
+  [Parameter(ParameterSetName='Validate')][switch]$RequireNpm
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -33,7 +34,7 @@ function Assert-SafePath([string]$path){
 }
 function Assert-Owned([string]$path){
   Assert-SafePath $path
-  if($owned -cnotcontains $path -and -not $path.StartsWith('nodejs-project/node_modules/',[StringComparison]::Ordinal)){throw "Runtime manifest exceeds app-owned boundary: $path"}
+  if($path -cne 'npm-cli.zip' -and $owned -cnotcontains $path -and -not $path.StartsWith('nodejs-project/node_modules/',[StringComparison]::Ordinal)){throw "Runtime manifest exceeds app-owned boundary: $path"}
 }
 function Assert-NoReparse([string]$path){
   $current=[IO.Path]::GetFullPath($path)
@@ -122,7 +123,9 @@ function Assert-Identity([string]$directory,$map,[switch]$Complete){
     if($seen.ContainsKey($entry.Path) -or -not $map.ContainsKey($entry.Path) -or $entry.Hash -cne $map[$entry.Path]){throw 'Runtime identity entries disagree with SHA256 manifest'}
     if($entry.Mode -notin 'hash','metadata'){throw 'Invalid startup hash mode'}
     $seen[$entry.Path]=$true
+    if($entry.Path -ceq 'npm-cli.zip' -and $entry.Mode -cne 'hash'){throw 'npm archive requires hash mode'}
   }
+  if(($RequireNpm -or $map.ContainsKey('npm-cli.zip')) -and -not $seen.ContainsKey('npm-cli.zip')){throw 'Missing npm startup identity'}
   if($identity.Files.Count -gt 64){throw 'Critical runtime count exceeds 64'}
   if($Complete){foreach($name in $owned){if(-not $seen.ContainsKey($name)){throw "Startup identity omits owned payload: $name"}}
     foreach($entry in $identity.Files){if(($entry.Path -like 'nodejs-project/app-outbound-*.js' -or $entry.Path -in 'nodejs-project/outbound/danmu-outbound.exe','nodejs-project/outbound/outbound-build.json','nodejs-project/outbound/OUTBOUND-SHA256SUMS.txt') -and $entry.Mode -cne 'hash'){throw "Outbound critical payload is not hash checked: $($entry.Path)"}}

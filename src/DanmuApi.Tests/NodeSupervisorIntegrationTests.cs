@@ -54,6 +54,45 @@ public sealed class NodeSupervisorIntegrationTests(ITestOutputHelper output)
     }
 
     [SkippableFact]
+    public async Task EarlyExitReportsFinalLinesAfterBothPipesDrain()
+    {
+        using var fixture = new NodeFixture(RequireNode());
+        File.WriteAllText(Path.Combine(fixture.ScriptDir, "main.js"), """
+            process.stdout.write('FINAL_STDOUT');
+            process.stderr.write('FINAL_STDERR');
+            process.exitCode = 23;
+            """);
+        await using var supervisor = fixture.CreateSupervisor();
+        var failed = await supervisor.StartAsync(fixture.CreateConfig());
+        Assert.Equal(DesktopRuntimeState.Failed, failed.State);
+        Assert.Equal(23, failed.ExitCode);
+        Assert.Contains("FINAL_STDERR", File.ReadAllText(Path.Combine(fixture.ScriptDir, "logs", "node-stderr.log")));
+        Assert.Contains("FINAL_STDERR", failed.FailureReason);
+        Assert.Contains("FINAL_STDOUT", failed.FailureReason);
+        Assert.Equal(DesktopRuntimeState.Stopped, (await supervisor.StopAsync("start-retry")).State);
+        Assert.False(supervisor.HasOwnedProcess);
+    }
+
+    [SkippableFact]
+    public async Task StartupTimeoutReportsFinalUnterminatedLineAfterCleanup()
+    {
+        using var fixture = new NodeFixture(RequireNode());
+        // ReadLineAsync cannot return this last line until termination closes the pipe.
+        File.WriteAllText(Path.Combine(fixture.ScriptDir, "main.js"), """
+            process.stderr.write('FINAL_UNTERMINATED_ERROR');
+            setInterval(() => {}, 1000);
+            """);
+        await using var supervisor = fixture.CreateSupervisor();
+        var failed = await supervisor.StartAsync(fixture.CreateConfig() with { StartupTimeout = TimeSpan.FromSeconds(3) });
+        Assert.Equal(DesktopRuntimeState.Failed, failed.State);
+        Assert.Contains("健康检查超时", failed.FailureReason);
+        Assert.Contains("FINAL_UNTERMINATED_ERROR", File.ReadAllText(Path.Combine(fixture.ScriptDir, "logs", "node-stderr.log")));
+        Assert.Contains("FINAL_UNTERMINATED_ERROR", failed.FailureReason);
+        Assert.Equal(DesktopRuntimeState.Stopped, (await supervisor.StopAsync("start-retry")).State);
+        Assert.False(supervisor.HasOwnedProcess);
+    }
+
+    [SkippableFact]
     public async Task TwentyConsecutiveCyclesLeaveNoProcessesOrPorts()
     {
         Skip.IfNot(string.Equals(Environment.GetEnvironmentVariable("DANMU_TEST_LONG_SMOKE"), "1", StringComparison.Ordinal),

@@ -244,14 +244,20 @@ public sealed class CoreDependencyService : ICoreDependencyService, IDisposable
         File.Delete(journal);
     }
 
-    private async Task<CoreDependencyCheckResult> ProbeAsync(string core, CancellationToken ct)
+    private Task<CoreDependencyCheckResult> ProbeAsync(string core, CancellationToken ct) =>
+        ProbeAsync(core, _node, _notBundled(), ct);
+
+    // The installer already owns the mutation lease. Do not re-enter CheckAsync from staging.
+    internal static async Task<CoreDependencyCheckResult> ProbeAsync(string core, string node,
+        IReadOnlyCollection<string> excluded, CancellationToken ct)
     {
-        EnsureNoLinks(core); EnsureNoLinks(Path.Combine(_project, "node_modules"));
+        var shared = Path.Combine(Path.GetDirectoryName(core)!, "node_modules");
+        EnsureNoLinks(core); EnsureNoLinks(shared); EnsureNoLinks(node);
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("DanmuApi.Core.CoreDependencyProbe.mjs")
             ?? throw new IOException("缺少内置核心依赖探针");
         using var reader = new StreamReader(stream);
         var script = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
-        var start = new ProcessStartInfo(_node) { WorkingDirectory = core, UseShellExecute = false, CreateNoWindow = true,
+        var start = new ProcessStartInfo(node) { WorkingDirectory = core, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardInputEncoding = new System.Text.UTF8Encoding(false), StandardOutputEncoding = System.Text.Encoding.UTF8,
             StandardErrorEncoding = System.Text.Encoding.UTF8 };
@@ -267,8 +273,8 @@ public sealed class CoreDependencyService : ICoreDependencyService, IDisposable
             await process.StandardInput.WriteAsync(JsonSerializer.Serialize(new
             {
                 core,
-                shared = Path.Combine(_project, "node_modules"),
-                excluded = _notBundled().ToArray(),
+                shared,
+                excluded = excluded.ToArray(),
                 expectedNodeMajor = BundledNodeRuntime.ExpectedMajor,
             })).ConfigureAwait(false);
             process.StandardInput.Close();
@@ -279,6 +285,10 @@ public sealed class CoreDependencyService : ICoreDependencyService, IDisposable
                 ?? throw new IOException("Node 依赖检查返回空结果");
             if (result.Issues is null || result.Total < 0) throw new IOException("Node 依赖检查返回无效结果");
             return ApplyEngineFloors(result);
+        }
+        catch (OperationCanceledException timeoutError) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("核心依赖检查超时（30 秒）", timeoutError);
         }
         finally
         {
@@ -327,7 +337,7 @@ public sealed class CoreDependencyService : ICoreDependencyService, IDisposable
             if (Path.GetDirectoryName(current) is null) break;
         }
     }
-    private static void CopyTree(string source, string destination, CancellationToken ct)
+    internal static void CopyTree(string source, string destination, CancellationToken ct)
     {
         long bytes = 0; var files = 0;
         Copy(source, destination);

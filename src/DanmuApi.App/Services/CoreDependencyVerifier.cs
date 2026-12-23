@@ -10,10 +10,7 @@ public sealed record CoreDependencyHealth(bool Checked, bool Healthy, int Missin
 }
 
 /// <summary>
-/// 核心依赖提醒：随包依赖只覆盖宿主自己用到的那批包，核心升级后如果声明了新依赖，
-/// 这些包不会跟着随包出现。移动端也没有在线修复通道，做法是核对后提醒用户。
-/// 这里同样只做只读探测与一次提醒：不提供手动检查或修复入口，不写核心目录，
-/// 探测失败按诊断记录，不改变核心操作结果。
+/// 安装器已经在提交前同步并校验依赖。这里仅核对已安装状态并提醒磁盘异常，不在 UI 回调中联网或写盘。
 /// </summary>
 public sealed class CoreDependencyVerifier(
     ICoreDependencyService service,
@@ -47,8 +44,8 @@ public sealed class CoreDependencyVerifier(
         var detail = result.Issues.Count <= 8
             ? string.Join("\n", result.Issues.Select(CoreDependencyViewModel.FormatIssue))
             : string.Join("\n", result.Issues.Take(8).Select(CoreDependencyViewModel.FormatIssue)) + $"\n……另有 {result.Issues.Count - 8} 项";
-        var message = $"{VariantLabel(variant)}的依赖声明里有 {result.Issues.Count} 项在随包运行依赖中找不到：\n\n{detail}\n\n"
-            + "Windows 端不提供在线依赖修复，请等核心发布方补充依赖或改用不依赖这些包的版本。";
+        var message = $"{VariantLabel(variant)}有 {result.Issues.Count} 项依赖缺失或不兼容：\n\n{detail}\n\n"
+            + "请在核心页重新安装或更新该核心，程序会按声明从 npm 同步所需依赖。若 Node 版本不兼容，请选用兼容的核心版本。";
 
         await notifications.ShowAsync(
             DesktopNotificationKind.CoreDependencyMissing,

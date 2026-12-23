@@ -14,6 +14,7 @@ public sealed class CoreInstaller : ICoreInstaller, ICorePreparedInstaller, ICor
     private readonly string _nodeProjectDirectory;
     private readonly string _cacheDirectory;
     private readonly IGithubFileDownloader _downloader;
+    private readonly CoreNpmDependencySynchronizer? _npmDependencies;
     private readonly Action<CoreInstallStage>? _stageHook;
 
     /// <summary>
@@ -28,13 +29,15 @@ public sealed class CoreInstaller : ICoreInstaller, ICorePreparedInstaller, ICor
         string cacheDirectory,
         IGithubFileDownloader downloader,
         Action<CoreInstallStage>? stageHook = null,
-        Action<string>? maintenanceDiagnostic = null)
+        Action<string>? maintenanceDiagnostic = null,
+        CoreNpmDependencySynchronizer? npmDependencies = null)
     {
         _nodeProjectDirectory = Path.GetFullPath(nodeProjectDirectory);
         _cacheDirectory = Path.GetFullPath(cacheDirectory);
         _downloader = downloader ?? throw new ArgumentNullException(nameof(downloader));
         _stageHook = stageHook;
         _maintenanceDiagnostic = maintenanceDiagnostic;
+        _npmDependencies = npmDependencies;
     }
 
     /// <summary>Serializes dependency mutations with install, delete, rename and rollback.
@@ -230,6 +233,10 @@ public sealed class CoreInstaller : ICoreInstaller, ICorePreparedInstaller, ICor
                 CoreManifestStore.Write(staging, manifest);
 
                 cancellationToken.ThrowIfCancellationRequested();
+                await SynchronizeStagedDependenciesAsync(request.Variant, staging, progress, cancellationToken,
+                    reinstall: request.Kind == CoreInstallKind.Reinstall).ConfigureAwait(false);
+                ValidatePreparedCore(staging);
+                cancellationToken.ThrowIfCancellationRequested();
                 Report(progress, CoreInstallStage.Replacing, "正在替换核心目录");
                 _stageHook?.Invoke(CoreInstallStage.Replacing);
                 if (expectedManifest is not null) EnsureCurrentManifest(request.Variant, expectedManifest);
@@ -343,6 +350,12 @@ public sealed class CoreInstaller : ICoreInstaller, ICorePreparedInstaller, ICor
         var parent = Directory.GetParent(target)?.FullName
             ?? throw new IOException("核心目录路径没有父目录");
         EnsureContained(parent, staging, "待应用的核心暂存目录越界");
+        var prefix = $".{request.Variant.ToDirectoryName()}.merge-staging-";
+        if (!string.Equals(Path.GetDirectoryName(staging), parent, StringComparison.OrdinalIgnoreCase) ||
+            !Path.GetFileName(staging).StartsWith(prefix, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(Path.GetFileName(staging)[prefix.Length..], "N", out _))
+            throw new IOException("本地 PR 暂存目录无效");
+        CoreDependencyService.EnsureNoLinks(staging);
         EnsureSameVolume(parent, staging);
 
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -379,7 +392,11 @@ public sealed class CoreInstaller : ICoreInstaller, ICorePreparedInstaller, ICor
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                await SynchronizeStagedDependenciesAsync(request.Variant, staging, progress, cancellationToken).ConfigureAwait(false);
+                ValidatePreparedCore(staging);
+                cancellationToken.ThrowIfCancellationRequested();
                 Report(progress, CoreInstallStage.Replacing, "正在原子替换目标核心");
+                EnsureCurrentManifest(request.Variant, request.ExpectedManifest);
                 ReplaceWithRollback(request.Variant, staging, backup);
                 replacementApplied = true;
                 Report(progress, CoreInstallStage.Completed, "本地 PR 合并已应用，等待服务健康确认");
@@ -540,6 +557,8 @@ public sealed class CoreInstaller : ICoreInstaller, ICorePreparedInstaller, ICor
                     InstallKind = CoreInstallKind.Rollback,
                     InstalledAt = DateTimeOffset.UtcNow,
                 };
+                cancellationToken.ThrowIfCancellationRequested();
+                await SynchronizeStagedDependenciesAsync(variant, staging, null, cancellationToken, history: true).ConfigureAwait(false);
                 CoreManifestStore.Write(staging, restoredManifest);
                 cancellationToken.ThrowIfCancellationRequested();
                 ReplaceWithRollback(variant, staging, backup);
@@ -877,6 +896,8 @@ public sealed class CoreInstaller : ICoreInstaller, ICorePreparedInstaller, ICor
             if (File.Exists(repositoryPackage))
             {
                 File.Copy(repositoryPackage, packagePath);
+                var rootLock = Path.Combine(repositoryRoot, "package-lock.json");
+                if (File.Exists(rootLock)) File.Copy(rootLock, Path.Combine(coreDirectory, "package-lock.json"));
             }
             else
             {
@@ -1052,6 +1073,26 @@ public sealed class CoreInstaller : ICoreInstaller, ICorePreparedInstaller, ICor
             throw new ArgumentException("非 PR 安装不能包含 PR 编号", nameof(request));
         }
         _ = GithubProxyCatalog.GetById(request.ProxyId);
+    }
+
+    private async Task SynchronizeStagedDependenciesAsync(
+        ManagedCoreVariant variant,
+        string staging,
+        IProgress<CoreInstallProgress>? progress,
+        CancellationToken cancellationToken,
+        bool history = false, bool reinstall = false)
+    {
+        if (_npmDependencies is null) return;
+        Report(progress, CoreInstallStage.SynchronizingDependencies, "正在按核心 package.json 同步 npm 依赖");
+        _stageHook?.Invoke(CoreInstallStage.SynchronizingDependencies);
+        await _npmDependencies.SynchronizeAsync(staging, CoreDirectory(variant), history, progress, cancellationToken, reinstall).ConfigureAwait(false);
+    }
+
+    public async Task CheckBeforeStartAsync(ManagedCoreVariant variant, CancellationToken ct)
+    {
+        if (_npmDependencies is null) throw new InvalidOperationException("未配置核心 npm 依赖检查");
+        await using var lease = await AcquireMaintenanceLeaseAsync(ct).ConfigureAwait(false);
+        await _npmDependencies.CheckBeforeStartAsync(CoreDirectory(variant), ct).ConfigureAwait(false);
     }
 
     private string CoreDirectory(ManagedCoreVariant variant) =>

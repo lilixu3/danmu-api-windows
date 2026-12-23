@@ -101,13 +101,30 @@
               <Ellipse Width="273" Height="273" Canvas.Left="76" Canvas.Top="-60" Stroke="{DynamicResource OverviewAccent}" StrokeThickness="1" Opacity="0.04" />
             </Canvas>
             <Grid Name="ControlBand" RowDefinitions="Auto,Auto,Auto,*,Auto">
-              <Border Width="40" Height="40" CornerRadius="20" Background="{DynamicResource OverviewTint}" BorderBrush="{DynamicResource OverviewServiceRule}" BorderThickness="1" HorizontalAlignment="Left" Margin="0,0,0,10">
+              <Border Width="40" Height="40" CornerRadius="20" Background="{DynamicResource OverviewTint}" BorderBrush="{DynamicResource OverviewServiceRule}" BorderThickness="1" HorizontalAlignment="Left" Margin="0,0,0,10" IsVisible="{Binding !HasFailure}">
                 <Path Data="M12 3v9 M6 5 A9 9 0 1 0 18 5" Stroke="{DynamicResource OverviewAccent}" StrokeThickness="1.65" Width="21" Height="21" Stretch="Uniform" />
               </Border>
               <StackPanel Grid.Row="1" Spacing="10">
                 <TextBlock Text="弹幕 API 服务" Classes="caption" LetterSpacing="2" />
                 <TextBlock Text="{Binding ServiceTitle}" FontSize="30" FontWeight="Medium" Foreground="{DynamicResource OverviewAccent}" />
-                <Grid ColumnDefinitions="6,*" ColumnSpacing="7"><Ellipse Width="6" Height="6" Fill="{Binding Shell.StatusBrush}" VerticalAlignment="Top" Margin="0,5,0,0" /><TextBlock Grid.Column="1" Text="{Binding Shell.HealthFreshnessText}" Classes="caption" /></Grid>
+                <Grid IsVisible="{Binding !HasFailure}" ColumnDefinitions="6,*" ColumnSpacing="7">
+                  <Ellipse Width="6" Height="6" Fill="{Binding Shell.StatusBrush}" VerticalAlignment="Top" Margin="0,5,0,0" />
+                  <TextBlock Grid.Column="1" Text="{Binding Shell.HealthFreshnessText}" Classes="caption" />
+                </Grid>
+                <Border IsVisible="{Binding HasFailure}" Background="{DynamicResource DangerSoftBrush}"
+                        BorderBrush="{DynamicResource DangerBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,8">
+                  <StackPanel Spacing="6">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                      <TextBlock Text="失败诊断" Foreground="{DynamicResource DangerBrush}" FontWeight="Medium" VerticalAlignment="Center" />
+                      <Button Name="CopyDiagnosticButton" Grid.Column="1" Classes="rowAction" Content="复制诊断"
+                              Command="{Binding Shell.CopyDiagnosticCommand}" ToolTip.Tip="复制完整诊断信息" />
+                    </Grid>
+                    <ScrollViewer Name="DiagnosticScroll" MaxHeight="90" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                      <SelectableTextBlock Name="DiagnosticsText" Text="{Binding Shell.DiagnosticText}" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource OverviewInk}" FontSize="13" AutomationProperties.Name="失败诊断" />
+                    </ScrollViewer>
+                  </StackPanel>
+                </Border>
               </StackPanel>
               <Border Grid.Row="2" BorderBrush="{DynamicResource OverviewServiceRule}" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
                 <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
@@ -147,7 +164,7 @@
             </Grid>
           </Grid>
         </Border>
-        <StackPanel Name="RightPanels" Grid.Column="1" Spacing="15" VerticalAlignment="Top">
+        <Grid Name="RightPanels" Grid.Column="1" RowDefinitions="Auto,*" RowSpacing="15">
         <Border Name="TrendPanel" Classes="panel" Padding="22,16">
           <StackPanel Spacing="10">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10"><StackPanel Orientation="Horizontal" Spacing="8"><Path Classes="icon" Data="M3 12h4l3-8 4 16 3-8h4" /><TextBlock Text="请求趋势" Classes="section" /></StackPanel><TextBlock Grid.Column="1" Text="最近 60 次采样" Classes="caption" /></Grid>
@@ -163,7 +180,7 @@
             <TextBlock Name="TrendStatus" Text="含内部请求 · 每 5 秒采样 · 空缺表示无有效采样" Classes="caption" ToolTip.Tip="{Binding Trend.Status}" />
           </StackPanel>
         </Border>
-          <Border Name="DiagnosticsPanel" Classes="panel" Padding="22,16">
+          <Border Name="DiagnosticsPanel" Grid.Row="1" Classes="panel" Padding="22,16">
             <Grid Name="RuntimeSummary" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="12">
               <StackPanel Spacing="6"><StackPanel Orientation="Horizontal" Spacing="8"><Path Classes="icon" Data="M6 6h12v12H6Z M9 3v3 M15 3v3 M9 18v3 M15 18v3 M3 9h3 M3 15h3 M18 9h3 M18 15h3 M10 10h4v4h-4Z" /><TextBlock Text="当前核心" Classes="section" /></StackPanel><TextBlock Text="{Binding Shell.CoreVariantText}" Classes="caption" /></StackPanel>
               <StackPanel Name="CoreActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"><Button Name="ManageCoreButton" Classes="console" Content="管理核心 →" Command="{Binding Shell.NavigateCoreCommand}" /><Button Name="OpenRuntimeDirectoryButton" Classes="console" Content="打开运行目录" Command="{Binding Shell.OpenCoreRuntimeDirectoryCommand}" /></StackPanel>
@@ -177,7 +194,7 @@
               </StackPanel>
             </Grid>
           </Border>
-        </StackPanel>
+        </Grid>
         <Border Name="AddressDetailsPanel" Grid.Row="1" Grid.ColumnSpan="2" Classes="panel" Padding="22,16">
           <StackPanel Spacing="10">
             <!-- 卡片头：标题 + 一句话说明 + Token 显隐。
@@ -271,7 +288,6 @@
           </StackPanel>
         </Border>
       </Grid>
-      <TextBlock Name="DiagnosticsText" Text="{Binding Shell.DiagnosticText}" Classes="caption" IsVisible="{Binding HasFailure}" />
       <TextBlock Text="配置与核心保存在本机" Classes="caption" Margin="3,0" />
     </StackPanel>
   </ScrollViewer>

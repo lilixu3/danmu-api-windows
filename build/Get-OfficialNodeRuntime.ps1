@@ -28,7 +28,8 @@ $stage = Join-Path ([IO.Path]::GetTempPath()) ('danmu-node-' + [Guid]::NewGuid()
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
   $sumsPath = Join-Path $stage 'SHASUMS256.txt'
-  curl.exe -sSL -o $sumsPath ($base + '/SHASUMS256.txt')
+  curl.exe -fsSL -o $sumsPath ($base + '/SHASUMS256.txt')
+  if ($LASTEXITCODE -ne 0) { throw "Node manifest download failed: curl exit $LASTEXITCODE" }
   $sums = Get-Content -LiteralPath $sumsPath
   # Official manifest format: "<64 hex>  <filename>"
   function OfficialHash([string]$name) {
@@ -40,13 +41,16 @@ try {
   $expectNode = OfficialHash ('win-' + $Arch + '/node.exe')
 
   $zipPath = Join-Path $stage $zipName
-  curl.exe -sSL -o $zipPath ($base + '/' + $zipName)
+  curl.exe -fsSL -o $zipPath ($base + '/' + $zipName)
+  if ($LASTEXITCODE -ne 0) { throw "Node archive download failed: curl exit $LASTEXITCODE" }
   $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
   if ($zipHash -ne $expectZip) { throw ('SHA256 mismatch for ' + $zipName + ': expected ' + $expectZip + ' actual ' + $zipHash) }
 
   $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
   try {
     $prefix = 'node-v' + $NodeVersion + '-win-' + $Arch + '/'
+    # One hash-checked tool payload. Do not merge npm's own dependencies into the host tree.
+    & (Join-Path $PSScriptRoot 'New-NpmCliArchive.ps1') -Archive $archive -Prefix ($prefix+'node_modules/npm/') -Destination (Join-Path $stage 'npm-cli.zip')
     $want = @{ ($prefix + 'node.exe') = 'node.exe'; ($prefix + 'LICENSE') = 'NODE-LICENSE.txt' }
     foreach ($name in $want.Keys) {
       if (-not ($archive.Entries | Where-Object { $_.FullName -eq $name })) { throw ('Missing ' + $name + ' in ' + $zipName) }
@@ -87,6 +91,8 @@ try {
   Copy-Item -LiteralPath $licensePath -Destination (Join-Path $bundle 'NODE-LICENSE.txt') -Force
 
   $manifestPath = Join-Path $bundle 'SHA256SUMS.txt'
+  $npmPath = Join-Path $bundle 'npm-cli.zip'
+  Copy-Item -LiteralPath (Join-Path $stage 'npm-cli.zip') -Destination $npmPath -Force
   $replaced = 0
   $lines = Get-Content -LiteralPath $manifestPath | ForEach-Object {
     if ($_ -notmatch '^([0-9a-fA-F]{64})  (.+)$') { throw ('Invalid runtime manifest line: ' + $_) }
@@ -94,9 +100,10 @@ try {
     if ($path -eq 'node.exe' -or $path -eq 'NODE-LICENSE.txt') {
       $replaced++
       (Get-FileHash -LiteralPath (Join-Path $bundle $path) -Algorithm SHA256).Hash + '  ' + $path
-    } else { $_ }
+    } elseif ($path -ne 'npm-cli.zip') { $_ }
   }
   if ($replaced -ne 2) { throw ('Expected to replace node.exe and NODE-LICENSE.txt, replaced ' + $replaced) }
+  $lines += (Get-FileHash -LiteralPath $npmPath -Algorithm SHA256).Hash + '  npm-cli.zip'
   Set-Content -LiteralPath $manifestPath -Value $lines -Encoding ASCII
 
   & (Join-Path $PSScriptRoot 'New-RuntimeBuildIdentity.ps1') -RuntimeBundle $bundle -NodeVersion $NodeVersion -Arch $Arch

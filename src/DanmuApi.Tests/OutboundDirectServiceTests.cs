@@ -594,8 +594,15 @@ public sealed class OutboundDirectServiceTests
     {
         using var fixture = new Fixture();
         var healthCount = 0;
-        var seen = new List<OutboundDirectSnapshot>();
-        fixture.Service.Changed += (_, snapshot) => seen.Add(snapshot);
+        // Restart queues a second refresh that may publish after the first RefreshAsync returns.
+        var seen = new ConcurrentQueue<OutboundDirectSnapshot>();
+        var restarted = new TaskCompletionSource<OutboundDirectSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Service.Changed += (_, snapshot) =>
+        {
+            seen.Enqueue(snapshot);
+            if (snapshot.RuntimeEpoch >= 2 && snapshot.Status is "ready" or "failed")
+                restarted.TrySetResult(snapshot);
+        };
         fixture.Handler.Health = _ =>
         {
             if (++healthCount == 1)
@@ -606,6 +613,8 @@ public sealed class OutboundDirectServiceTests
             return Fixture.JsonResponse(Fixture.HealthJson());
         };
         var returned = await fixture.Service.RefreshAsync();
+        var verified = await restarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("ready", verified.Status);
         Assert.DoesNotContain(seen, snapshot => snapshot.Status == "ready" && snapshot.RuntimeEpoch == 0);
         Assert.True(returned.RuntimeEpoch >= 2);
         Assert.Equal(fixture.Service.Snapshot.RuntimeEpoch, returned.RuntimeEpoch);

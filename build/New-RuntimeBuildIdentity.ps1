@@ -10,7 +10,7 @@ $entries=@(Get-Content -LiteralPath (Join-Path $RuntimeBundle 'SHA256SUMS.txt') 
   $path=$Matches[2];$hash=$Matches[1].ToUpperInvariant()
   if($path.Contains('\') -or $path.Contains(':') -or $path.StartsWith('/')){throw "Unsafe runtime path: $path"}
   foreach($part in $path.Split('/')){if(-not $part -or $part -in '.','..' -or $part.EndsWith('.') -or $part.EndsWith(' ') -or $part -match '[\x00-\x1f<>"|?*]' -or $part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)'){throw "Unsafe runtime path: $path"}}
-  if($hosts -cnotcontains $path -and -not $path.StartsWith('nodejs-project/node_modules/',[StringComparison]::Ordinal)){throw "Runtime manifest exceeds app-owned boundary: $path"}
+  if($path -cne 'npm-cli.zip' -and $hosts -cnotcontains $path -and -not $path.StartsWith('nodejs-project/node_modules/',[StringComparison]::Ordinal)){throw "Runtime manifest exceeds app-owned boundary: $path"}
   @{Path=$path;Hash=$hash}
 })
 $sorted=[string[]]@($entries | ForEach-Object {$_.Path})
@@ -25,6 +25,7 @@ try{$version=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.Get
 # Native helper and the bridge's scripts/manifests are always content checked. License/source payloads
 # retain metadata mode; explicit preparation and repair still hash the full managed manifest once.
 $hashMode=@('nodejs-project/main.js','nodejs-project/android-server.js','nodejs-project/favorite-scheduler-host.js','nodejs-project/runtime-polyfills.js','nodejs-project/startup-failure.js','nodejs-project/worker-proxy.js','nodejs-project/package.json','nodejs-project/package-lock.json','nodejs-project/runtime_asset_layout.txt','nodejs-project/node_modules/opencc-js/dist/umd/full.js','nodejs-project/app-outbound-bridge.js','nodejs-project/app-outbound-runtime.js','nodejs-project/app-outbound-diagnostics.js','nodejs-project/app-outbound-errors.js','nodejs-project/app-proxy-routing.js','nodejs-project/outbound/danmu-outbound.exe','nodejs-project/outbound/outbound-build.json','nodejs-project/outbound/OUTBOUND-SHA256SUMS.txt')
+$hashMode+='npm-cli.zip'
 $sentinels=@($entries | Where-Object {$_.Path -match '^nodejs-project/node_modules/(@[^/]+/)?[^/]+/package\.json$'})
 $critical=@($entries | Where-Object {$_.Path -notlike 'nodejs-project/node_modules/*' -or $_.Path -match '^nodejs-project/node_modules/(dotenv/lib/main.js|opencc-js/dist/umd/full.js)$'})
 $criticalPaths=@((@($critical | ForEach-Object {$_.Path})+@($sentinels | ForEach-Object {$_.Path})) | Sort-Object -Unique)

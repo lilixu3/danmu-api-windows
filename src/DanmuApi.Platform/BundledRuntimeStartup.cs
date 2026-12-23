@@ -134,6 +134,8 @@ public static partial class BundledRuntimePreparer
             throw new IOException("安装包运行环境版本记录无效。");
         ValidateEntries(build.Files);
         if (build.Files.Count > MaxCriticalEntries) throw new IOException("安装包关键入口数量超过限制。");
+        if (build.Files.Any(e => e.Path == "npm-cli.zip" && e.Mode != HashMode))
+            throw new IOException("内置 npm 必须启用内容哈希校验。");
         if (build.Files.Any(entry => entry.Mode is not (null or HashMode or MetadataMode)))
             throw new IOException("安装包关键入口校验模式无效。");
         if (HasOutbound(build.Files) && build.Files.Any(e =>

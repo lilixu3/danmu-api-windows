@@ -490,7 +490,7 @@ public static partial class BundledRuntimePreparer
                 part.Any(c => c < 32 || "<>\"|?*".Contains(c)) ||
                 Regex.IsMatch(part, "\\A(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\.|$)", RegexOptions.IgnoreCase)))
             throw new IOException($"运行依赖路径非法：{path}");
-        if (!Hosts.Contains(path) && !path.StartsWith("nodejs-project/node_modules/", StringComparison.OrdinalIgnoreCase))
+        if (path != "npm-cli.zip" && !Hosts.Contains(path) && !path.StartsWith("nodejs-project/node_modules/", StringComparison.OrdinalIgnoreCase))
             throw new IOException($"运行依赖清单越过程序自有文件边界：{path}");
     }
 

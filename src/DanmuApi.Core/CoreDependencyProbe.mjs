@@ -135,10 +135,10 @@ function locate(parent, name) {
 }
 const DAN_ANY_NAME = '@dan-uni/dan-any';
 const LEGACY_DAN_ANY_VERSION = '2.3.9';
-const DAN_ANY_BRIDGE_VERSION = new Set(['3.4.1', '3.4.2']);
-// 1.22 起核心声明 @dan-uni/dan-any ^3.4.2；旧核心仍声明 ^2.3.9。App 内置的 v3 包自 3.4.1 起
-// 提供 compat/adapters.mjs 与 compat/pure.mjs 两个旧入口转发模块，并与 ASS 扩展目录下的
-// 2.3.9 共用同一 UniDB，因此旧核心的 ^2.3.9 声明可由这套双版本布局满足。
+const DAN_ANY_BRIDGE_VERSION = new Set(['3.4.1', '3.4.2', '3.6.6']);
+// 1.22 起核心声明 @dan-uni/dan-any ^3.4.2（后续升到 ^3.6.6）；旧核心仍声明 ^2.3.9。
+// 宿主为内置的 v3 包补上 compat/adapters.mjs 与 compat/pure.mjs 两个旧入口转发模块，并与
+// ASS 扩展目录下的 2.3.9 共用同一 UniDB，因此旧核心的 ^2.3.9 声明可由这套双版本布局满足。
 function satisfiesWithDanAnyBridge(dir, meta, range) {
   if (!DAN_ANY_BRIDGE_VERSION.has(meta.version)) return false;
   const bridgeExports = meta.exports && typeof meta.exports === 'object' ? meta.exports : null;
@@ -171,7 +171,7 @@ let total = 0;
 function walk(parent, pkg, publicRoot = null, depth = 0) {
   if (depth > 100) throw Error('Dependency closure depth quota exceeded');
   for (const [name, range] of Object.entries(dependencies(pkg))) {
-    if (excluded.has(name)) continue;
+    if (depth === 0 && excluded.has(name)) continue;
     if (++total > 5000) throw Error('Dependency closure quota exceeded');
     let dir = null, root = publicRoot;
     try {

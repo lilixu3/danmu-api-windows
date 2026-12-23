@@ -137,11 +137,11 @@ public sealed class NodeSupervisor : INodeSupervisor
                         continue;
                     }
 
-                    return await FailAsync(ExitedFailure(process)).ConfigureAwait(false);
+                    return await FailAsync(() => ExitedFailure(process)).ConfigureAwait(false);
                 }
 
                 var healthSuffix = lastHealthError is null ? string.Empty : $"；最近健康检查失败: {lastHealthError.Message}";
-                return await FailAsync($"健康检查超时（{config.EffectiveStartupTimeout.TotalMilliseconds:0}ms）{healthSuffix}；stderr 尾部:\n{Tail(_stderrPath)}").ConfigureAwait(false);
+                return await FailAsync(() => $"健康检查超时（{config.EffectiveStartupTimeout.TotalMilliseconds:0}ms）{healthSuffix}；stderr 尾部:\n{Tail(_stderrPath)}").ConfigureAwait(false);
             }
             catch (OperationCanceledException error)
             {
@@ -521,15 +521,19 @@ public sealed class NodeSupervisor : INodeSupervisor
         return process;
     }
 
-    private async Task<RuntimeSnapshot> FailAsync(string reason)
+    private Task<RuntimeSnapshot> FailAsync(string reason) => FailAsync(() => reason);
+
+    private async Task<RuntimeSnapshot> FailAsync(Func<string> describeFailure)
     {
         var cleanupDiagnostic = await CleanupTrackedProcessAsync(CancellationToken.None).ConfigureAwait(false);
+        // ReadLineAsync only returns an unterminated final line at EOF. Drain before taking the snapshot.
+        var pumpDiagnostic = await CompletePumpsAsync(cancel: cleanupDiagnostic is not null).ConfigureAwait(false);
+        var reason = describeFailure();
         if (cleanupDiagnostic is not null)
         {
             reason += $"；失败清理 Node 也失败: {cleanupDiagnostic}";
         }
 
-        var pumpDiagnostic = await CompletePumpsAsync(cancel: cleanupDiagnostic is not null).ConfigureAwait(false);
         if (pumpDiagnostic is not null)
         {
             reason += $"；日志泵收尾失败: {pumpDiagnostic}";

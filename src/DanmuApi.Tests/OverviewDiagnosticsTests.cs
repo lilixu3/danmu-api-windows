@@ -53,6 +53,17 @@ public sealed partial class MainWindowViewModelBehaviorTests
     }
 
     [Fact]
+    public async Task StartupDiagnosticRetainsCauseButNotCredentials()
+    {
+        using var dir = new TemporaryDirectory();
+        await using var model = CreateViewModel(CreateRuntime(dir.Path, "test-token"), new RecordingSettingsStore(),
+            new RecordingRuntimeController(new RuntimeSnapshot(DesktopRuntimeState.Failed, Port: 9321,
+                FailureReason: "exit 1: MODULE_NOT_FOUND test-token\nCOOKIE=a; b\nAuthorization: Bearer private\nAPI_KEY=hide")));
+        Assert.Contains("exit 1: MODULE_NOT_FOUND", model.DiagnosticText);
+        foreach (var value in new[] { "test-token", "a; b", "private", "hide" }) Assert.DoesNotContain(value, model.DiagnosticText);
+    }
+
+    [Fact]
     public async Task RuntimeFailureIsNotHiddenByAnUnrelatedActionMessage()
     {
         using var directory = new TemporaryDirectory();

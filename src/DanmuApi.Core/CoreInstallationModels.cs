@@ -24,6 +24,7 @@ public enum CoreInstallStage
     Downloading,
     Extracting,
     Validating,
+    SynchronizingDependencies,
     Replacing,
     Completed,
 }

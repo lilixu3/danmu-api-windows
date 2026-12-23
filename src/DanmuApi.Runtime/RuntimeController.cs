@@ -7,6 +7,7 @@ public sealed class RuntimeController : IRuntimeController, IAsyncDisposable
     private readonly Func<StartConfig> _startConfigFactory;
     private readonly IRuntimeFirewall? _firewall;
     private readonly Func<string?>? _startBlockedReason;
+    private readonly Func<StartConfig, CancellationToken, Task>? _checkDependencies;
     private RuntimeSnapshot _snapshot;
     private Task? _disposeTask;
     private readonly object _shutdownSync = new();
@@ -22,12 +23,14 @@ public sealed class RuntimeController : IRuntimeController, IAsyncDisposable
         INodeSupervisor supervisor,
         Func<StartConfig> startConfigFactory,
         IRuntimeFirewall? firewall = null,
-        Func<string?>? startBlockedReason = null)
+        Func<string?>? startBlockedReason = null,
+        Func<StartConfig, CancellationToken, Task>? checkDependencies = null)
     {
         _supervisor = supervisor ?? throw new ArgumentNullException(nameof(supervisor));
         _startConfigFactory = startConfigFactory ?? throw new ArgumentNullException(nameof(startConfigFactory));
         _firewall = firewall;
         _startBlockedReason = startBlockedReason;
+        _checkDependencies = checkDependencies;
         _snapshot = supervisor.Snapshot;
     }
 
@@ -107,6 +110,8 @@ public sealed class RuntimeController : IRuntimeController, IAsyncDisposable
                     return;
                 }
 
+                if (_checkDependencies is not null)
+                    await _checkDependencies(config, cancellationToken).ConfigureAwait(false);
                 if (_firewall is not null && OperatingSystem.IsWindows())
                 {
                     var firewall = await _firewall.EnsureInboundRuleAsync(config.NodeExe, cancellationToken).ConfigureAwait(false);
@@ -325,6 +330,8 @@ public sealed class RuntimeController : IRuntimeController, IAsyncDisposable
                 return;
             }
 
+            if (_checkDependencies is not null)
+                await _checkDependencies(config, cancellationToken).ConfigureAwait(false);
             if (_firewall is not null && OperatingSystem.IsWindows())
             {
                 var firewall = await _firewall.EnsureInboundRuleAsync(config.NodeExe, cancellationToken).ConfigureAwait(false);
