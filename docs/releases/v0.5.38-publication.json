@@ -1,0 +1,124 @@
+{
+    "SchemaVersion":  1,
+    "Repository":  "lilixu3/danmu-api-windows",
+    "Version":  "0.5.38",
+    "Tag":  "v0.5.38",
+    "Title":  "v0.5.38",
+    "URL":  "https://github.com/lilixu3/danmu-api-windows/releases/tag/v0.5.38",
+    "ReleaseId":  495007691,
+    "PublishedUtc":  "2026-12-23T18:05:54Z",
+    "SourceCommit":  "4200c10425dc38982f02e903a2b20898dc75712c",
+    "AnnotatedTagObject":  "d3865b43c9065986934b607b993f63ccaf3b11d9",
+    "EmbeddedBuildGitBase":  "0a2f5a70f2efcb837507fc7c6a63a5b3628ee9c4",
+    "FrozenSourceFingerprint":  "669EB72762F2F60005ECE48C1253B4B6A509C7AA284363363EBD544B5455A0A4",
+    "FrozenSourceInputFiles":  656,
+    "ChangedSourceFiles":  46,
+    "ReleasePlanSHA256":  "65DEF1B94C0675E7AC1F8F8D50FBAC8E28F696080C5773B9F282C58E596B7B32",
+    "ReleaseNotesSHA256":  "C03A4D8EFCC0B5E86A42B7120706EEAB58D33206ED67CB07B5062667BCF216F8",
+    "PreparedVerificationExit":  0,
+    "Draft":  false,
+    "Prerelease":  false,
+    "LatestVerified":  true,
+    "AssetCount":  12,
+    "Assets":  [
+                   {
+                       "Name":  "DanmuApi-0.5.38-win-arm64-portable.zip",
+                       "Size":  154326377,
+                       "GitHubAssetId":  929602112,
+                       "GitHubDigest":  "sha256:42a2607d916e07352a86195a07f380c42414fd06bb51f1b3d29302647f3d0e72",
+                       "State":  "uploaded"
+                   },
+                   {
+                       "Name":  "DanmuApi-0.5.38-win-arm64-setup.exe",
+                       "Size":  94940960,
+                       "GitHubAssetId":  929600368,
+                       "GitHubDigest":  "sha256:5a677c7319652a91e810b212249494157ca14e8a1c2f007b601a20b55297d111",
+                       "State":  "uploaded"
+                   },
+                   {
+                       "Name":  "DanmuApi-0.5.38-win-x64-portable.zip",
+                       "Size":  162298859,
+                       "GitHubAssetId":  929590132,
+                       "GitHubDigest":  "sha256:076f2074bc2e2f741e627a198b93ccdc4dd8e8727884eefaf4047195d241c5c7",
+                       "State":  "uploaded"
+                   },
+                   {
+                       "Name":  "DanmuApi-0.5.38-win-x64-setup.exe",
+                       "Size":  101232128,
+                       "GitHubAssetId":  929587420,
+                       "GitHubDigest":  "sha256:3a169a3e5a00ceaa36be6cb0b71d020ca27f1fee01a6fbfd5e509f1436374d15",
+                       "State":  "uploaded"
+                   },
+                   {
+                       "Name":  "DanmuApi-0.5.38-win-x86-portable.zip",
+                       "Size":  156405347,
+                       "GitHubAssetId":  929597417,
+                       "GitHubDigest":  "sha256:43aa217893000b81753fc0396b90910d121a4ba0254b8563ae3342492ebe5794",
+                       "State":  "uploaded"
+                   },
+                   {
+                       "Name":  "DanmuApi-0.5.38-win-x86-setup.exe",
+                       "Size":  96436224,
+                       "GitHubAssetId":  929593330,
+                       "GitHubDigest":  "sha256:d66da45a7ef91aa153a9cf5c79be0b522dd363f1cef8fbb8f845c62c03fe9c3b",
+                       "State":  "uploaded"
+                   },
+                   {
+                       "Name":  "update-manifest-win-arm64.json",
+                       "Size":  444,
+                       "GitHubAssetId":  929604644,
+                       "GitHubDigest":  "sha256:0211c481b75e4f90b5df246c2a46e0377d357124e70a19313509ac575e2504fa",
+                       "State":  "uploaded"
+                   },
+                   {
+                       "Name":  "update-manifest-win-arm64.json.sig",
+                       "Size":  384,
+                       "GitHubAssetId":  929604740,
+                       "GitHubDigest":  "sha256:cb640ec880194940b821358cc21fdde461044c66196c482a5663f52535380d72",
+                       "State":  "uploaded"
+                   },
+                   {
+                       "Name":  "update-manifest-win-x86.json",
+                       "Size":  438,
+                       "GitHubAssetId":  929600172,
+                       "GitHubDigest":  "sha256:20ea0d8085dc5966d138a903d314f150c92abb96a32ba0811b232c84f3371110",
+                       "State":  "uploaded"
+                   },
+                   {
+                       "Name":  "update-manifest-win-x86.json.sig",
+                       "Size":  384,
+                       "GitHubAssetId":  929600269,
+                       "GitHubDigest":  "sha256:e59a5321654d96859f26ee0391cbf999f33ac37c41b7332e0c45339f573f70d9",
+                       "State":  "uploaded"
+                   },
+                   {
+                       "Name":  "update-manifest.json",
+                       "Size":  439,
+                       "GitHubAssetId":  929593102,
+                       "GitHubDigest":  "sha256:e4f9e7148a22c533cd2fa76126d9f805e87f960d2f9586ed0532a94db12d81dd",
+                       "State":  "uploaded"
+                   },
+                   {
+                       "Name":  "update-manifest.json.sig",
+                       "Size":  384,
+                       "GitHubAssetId":  929593191,
+                       "GitHubDigest":  "sha256:a142db5ebe1479332bc804ebed1d7a8a650a1eca55aab4acaf4a23625929fd88",
+                       "State":  "uploaded"
+                   }
+               ],
+    "PublishStyle":  "single draft with all twelve assets uploaded and verified, then published as latest",
+    "PublicAnonymousDownloadVerified":  true,
+    "PublicAnonymousDownloadCount":  12,
+    "PublicFinalExecutableVerifyExit":  0,
+    "ThreeRsaManifestsVerified":  true,
+    "SixPackageHashesVerified":  true,
+    "ThreeInstallerSignaturesVerified":  true,
+    "OriginalFrozenAssetBytesPublished":  true,
+    "RebuiltOrResigned":  false,
+    "PreviousFormalRelease":  "v0.5.37",
+    "PreviousReleaseRetained":  true,
+    "AllExistingTagsAndAssetsRetained":  true,
+    "NativeArm64ExecutionAccepted":  false,
+    "OldClientRealUpgradeMatrixAccepted":  false,
+    "ProductionInstallerUacMatrixAccepted":  false
+}
